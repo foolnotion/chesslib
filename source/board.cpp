@@ -34,6 +34,42 @@ auto board::print(std::string indent) const -> void
     }
 }
 
+auto board::has_legal_enpassant() const -> bool {
+    auto const target = enpassant();
+    if (target == square::none) { return false; }
+    // FEN parsing and double pushes guarantee an empty target and an enemy pawn behind it.
+    auto const captured = target + (white_to_move() ? coord::so : coord::no);
+    auto const us = static_cast<color>(side());
+    auto const them = white_to_move() ? side_to_move::black : side_to_move::white;
+    auto const king = white_to_move() ? state_.white_king : state_.black_king;
+    for (auto const from : {captured - 1, captured + 1}) {
+        if (!coord::valid(from) || piece_at(from) != piece::pawn || color_at(from) != us) { continue; }
+        // Test the resulting occupancy, not just whether the capturing pawn was pinned:
+        // both departing pawns can expose an attack, and the arrival can block one.
+        auto const after = [&](int i) -> std::tuple<piece, color> {
+            if (i == from || i == captured) { return {piece::none, color::none}; }
+            if (i == target) { return {piece::pawn, us}; }
+            return (*this)[i];
+        };
+        if (!is_attacked_with(king, them, after)) { return true; }
+    }
+    return false;
+}
+
+auto same_position(board const& a, board const& b) -> bool {
+    if (a.side() != b.side() || a.castling() != b.castling()) { return false; }
+    constexpr auto n = static_cast<int>(coord::nrow);
+    for (int rank = 0; rank < n; ++rank) {
+        for (int file = 0; file < n; ++file) {
+            auto const sq = coord::square_index(rank, file);
+            if (a[sq] != b[sq]) { return false; }
+        }
+    }
+    // With identical placement and turn, a shared target permits the same captures.
+    return a.enpassant() == b.enpassant()
+        || (!a.has_legal_enpassant() && !b.has_legal_enpassant());
+}
+
 // board debugging
 auto board::diff(board const& a, board const& b) -> void {
     for (auto i = 0; std::cmp_less(i, encoding::length); ++i) {
@@ -93,7 +129,7 @@ auto move_maker::make() -> void {
     if (static_cast<u8>(castling) != 0) {
         h ^= zobrist::hasher::castling(static_cast<int>(castling));
     }
-    if (enpassant != square::none) {
+    if (enpassant != square::none && board_.has_legal_enpassant()) {
         h ^= zobrist::hasher::enpassant_file(coord::file(enpassant));
     }
     h ^= zobrist::hasher::piece(color_index, piece_index, src);
@@ -166,9 +202,7 @@ auto move_maker::make() -> void {
     enpassant = square::none;
     switch (p) {
         case piece::pawn: {
-            // always set the en-passant target square on a double pawn push so that
-            // FEN export matches the spec and position hashes are consistent with
-            // external tools regardless of whether an enemy pawn can capture
+            // FEN records every double push, even when the target is not hashed.
             if (std::abs(tgt_i - src_i) == coord::nn) {
                 auto const offset = white_to_move ? coord::no : coord::so;
                 enpassant = static_cast<square>(src_i + offset);
@@ -222,7 +256,7 @@ auto move_maker::make() -> void {
     if (static_cast<u8>(castling) != 0) {
         h ^= zobrist::hasher::castling(static_cast<int>(castling));
     }
-    if (enpassant != square::none) {
+    if (enpassant != square::none && board_.has_legal_enpassant()) {
         h ^= zobrist::hasher::enpassant_file(coord::file(enpassant));
     }
     h ^= zobrist::hasher::side_to_move();

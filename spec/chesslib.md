@@ -53,10 +53,17 @@
 - `parse_san(board const&, string_view) -> tl::expected<move, error>` — needs the board for disambiguation
 - `to_san(board const&, move) -> string`
 
+### Position identity
+- Use `chesslib::same_position(board const&, board const&)` for repetition comparisons. It compares the pieces and their colors on all 64 squares, the side to move, and castling rights. The halfmove clock and fullmove number do not count.
+- An en-passant target counts only if a legal capture reaches it. Two different targets therefore denote the same position only if neither is legally capturable and the other position fields match.
+- This comparison is exact: it does not rely on Zobrist hash equality. Use `board::operator==` when comparing board state rather than repetition positions.
 ### Zobrist
 - Full hash: `zobrist::hasher{}(board)` — always available
 - Incremental building blocks: `hasher::piece()`, `hasher::enpassant_file()`, `hasher::side_to_move()` — for callers that maintain a running hash (e.g. the database import layer)
 - Convention: white-to-move is the baseline; XOR `side_to_move()` only when black to move
+- The en-passant file contributes only if the side to move has a legal en-passant capture. FEN export retains the raw target after every double pawn push.
+- Board equality compares the raw en-passant target square. Two otherwise identical boards therefore compare unequal but have the same hash if one has an uncapturable target and the other has none.
+- To update a running hash, XOR out the old en-passant file key before making the move if the mover has a legal en-passant capture. XOR in the new file key only after the board is fully updated, including the side to move, and only if the new side to move has a legal en-passant capture.
 
 ### Move encoding
 - In-memory representation: `struct move` (21-bit bit-field, stack-friendly)

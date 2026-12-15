@@ -503,11 +503,7 @@ TEST_CASE("zobrist", "[library]")
         h1 ^= zobrist::hasher::piece(
             i, j, tgt);  // putting the piece on its destination square
 
-        // account for en-passant square changes
-        auto const ep_before = b.enpassant();
-        if (ep_before != square::none) {
-            h1 ^= zobrist::hasher::enpassant_file(coord::file(ep_before));
-        }
+        // Neither opening push has a legal EP reply, so no EP hash delta is expected.
 
         auto const tmp = b;  // make a copy of my board
 
@@ -517,11 +513,6 @@ TEST_CASE("zobrist", "[library]")
         // make() now toggles side-to-move, which the hasher reflects via the
         // side constant. Account for it in the incremental update.
         h1 ^= zobrist::hasher::side_to_move();
-
-        auto const ep_after = b.enpassant();
-        if (ep_after != square::none) {
-            h1 ^= zobrist::hasher::enpassant_file(coord::file(ep_after));
-        }
 
         board::diff(tmp, b);
 
@@ -537,14 +528,6 @@ TEST_CASE("zobrist", "[library]")
 
         // reverse the side toggle
         h1 ^= zobrist::hasher::side_to_move();
-
-        // reverse the en-passant delta
-        if (ep_after != square::none) {
-            h1 ^= zobrist::hasher::enpassant_file(coord::file(ep_after));
-        }
-        if (ep_before != square::none) {
-            h1 ^= zobrist::hasher::enpassant_file(coord::file(ep_before));
-        }
 
         INFO(
             "Check end state (move made and undone, 2xincremental hash update");
@@ -645,6 +628,167 @@ TEST_CASE("zobrist", "[library]")
             auto const [_, inserted] = seen.insert(h(start));
             REQUIRE(inserted);
             mm.undo();
+        }
+    }
+}
+
+TEST_CASE("en passant position identity", "[library][zobrist]")
+{
+    struct example { const char* fen; int legal_captures; };
+    constexpr example cases[] {
+        {"7k/8/8/3p4/8/8/8/K7 w - d6 0 2", 0},     // no neighbouring pawn
+        {"7k/8/8/1p6/8/1b6/8/K7 w - b6 0 2", 0},   // placement also contains "b6"
+        {"7k/8/8/r4pPK/8/8/8/8 w - f6 0 2", 0},     // removing both pawns opens rank
+        {"2r4k/8/8/2Pp4/8/8/8/2K5 w - d6 0 2", 0},  // absolute file pin
+        {"2b4k/8/8/3pP3/8/7K/8/8 w - d6 0 2", 0},  // discovered check remains
+        {"7k/8/8/3pP3/4K3/8/8/8 w - d6 0 2", 1},   // capturing removes checking pawn
+        {"7k/2b5/8/3pP3/5K2/8/8/8 w - d6 0 2", 1}, // e5 is pinned; d6 still blocks bishop
+        {"2r4k/8/8/2PpP3/8/8/8/2K5 w - d6 0 2", 1}, // first candidate pinned, second legal
+        {"7k/8/8/2PpP3/8/8/8/K7 w - d6 0 2", 2},
+        {"8/8/8/8/R4Ppk/8/8/7K b - f3 0 2", 0},     // horizontal discovery for black
+        {"8/8/8/4k3/3Pp3/8/8/7K b - d3 0 2", 1},   // black EP evades pawn check
+        {"7k/8/8/pP6/8/8/8/K7 w - a6 0 2", 1},     // edge file; second candidate
+    };
+    for (auto const& [fen, count] : cases) {
+        CAPTURE(fen);
+        board b {fen};
+        auto const raw = b.export_fen();
+        REQUIRE(raw == fen);
+        auto without = raw;
+        std::string::size_type ep_start = 0;
+        for (int field = 0; field < 3; ++field) {
+            ep_start = without.find(' ', ep_start) + 1;
+        }
+        without.replace(ep_start, without.find(' ', ep_start) - ep_start, "-");
+        board const no_ep {without};
+        auto const ep = b.enpassant();
+        REQUIRE(no_ep.enpassant() == square::none);
+        REQUIRE(b != no_ep);  // Board equality retains even an inert FEN target.
+        REQUIRE(b.has_legal_enpassant() == (count != 0));
+        REQUIRE((b.hash() != no_ep.hash()) == (count != 0));
+
+        // A null transition is a side flip and an expired EP right; it is not an encoded move.
+        // Compare the two independently loaded states without inventing a move for replay.
+        auto passed = without;
+        passed[passed.find(' ') + 1] = b.white_to_move() ? 'b' : 'w';
+        auto const expired = count ? zobrist::hasher::enpassant_file(coord::file(ep)) : 0;
+        REQUIRE(board(passed).hash() == (b.hash() ^ zobrist::hasher::side_to_move() ^ expired));
+
+        // Reconstruct the last double push, then compare its incremental hash to FEN setup.
+        auto before = b;
+        auto const delta = b.white_to_move() ? coord::no : coord::so;
+        auto const src = static_cast<square>(ep + delta);
+        auto const dst = static_cast<square>(ep - delta);
+        before.move_piece(dst, src);
+        auto state = before.state();
+        state.side = b.white_to_move() ? side_to_move::black : side_to_move::white;
+        state.enpassant = square::none;
+        if (b.white_to_move()) { --state.fullmove_number; }
+        before.set_state(state);
+        before.set_hash(zobrist::hasher::recompute(before));
+        auto const prior = before;
+        move_maker push {before, move {.source_square = src, .target_square = dst, .double_pawn = 1}};
+        push.make();
+        REQUIRE(before == b);
+        push.undo();
+        REQUIRE(before == prior);
+
+        int ep_moves = 0;
+        for (auto const m : legal_moves(b)) {
+            ep_moves += m.enpassant;
+            move_maker reply {b, m};
+            reply.make();
+            REQUIRE(b.hash() == zobrist::hasher::recompute(b));
+            reply.undo();
+            REQUIRE(b.hash() == zobrist::hasher::recompute(b));
+            REQUIRE(b.export_fen() == raw);
+        }
+        REQUIRE(ep_moves == count);
+    }
+}
+
+TEST_CASE("same position", "[library]")
+{
+    SECTION("different move orders transpose")
+    {
+        board first, second;
+        san::replayer a {first}, b {second};
+        for (auto move : {"Nf3", "Nf6", "g3", "g6"}) {
+            REQUIRE(a.play(move).has_value());
+        }
+        for (auto move : {"g3", "g6", "Nf3", "Nf6"}) {
+            REQUIRE(b.play(move).has_value());
+        }
+        REQUIRE(chesslib::same_position(first, second));
+    }
+
+    SECTION("an inert double push transposes with a knight move")
+    {
+        board pawn_last, knight_last;
+        san::replayer pawn_line {pawn_last}, knight_line {knight_last};
+        for (auto move : {"d4", "d5", "Nf3", "e6", "c4"}) {
+            REQUIRE(pawn_line.play(move).has_value());
+        }
+        for (auto move : {"d4", "d5", "c4", "e6", "Nf3"}) {
+            REQUIRE(knight_line.play(move).has_value());
+        }
+        REQUIRE(pawn_last.enpassant() == square::c3);
+        REQUIRE_FALSE(pawn_last.has_legal_enpassant());
+        REQUIRE(knight_last.enpassant() == square::none);
+        REQUIRE(chesslib::same_position(pawn_last, knight_last));
+        REQUIRE(pawn_last.hash() == knight_last.hash());
+    }
+
+    SECTION("move counters distinguish snapshots but not positions")
+    {
+        board const base {"7k/8/8/8/8/8/8/K7 w - - 0 12"};
+        for (auto fen : {"7k/8/8/8/8/8/8/K7 w - - 7 12",
+                         "7k/8/8/8/8/8/8/K7 w - - 0 23"}) {
+            CAPTURE(fen);
+            board const other {fen};
+            REQUIRE(base != other);
+            REQUIRE(chesslib::same_position(base, other));
+        }
+    }
+
+    SECTION("a pinned pawn cannot exercise the en passant right")
+    {
+        // Capturing on d6 would expose the white king on c1 to the rook on c8.
+        board const pinned {"2r4k/8/8/2Pp4/8/8/8/2K5 w - d6 0 2"};
+        board const no_ep {"2r4k/8/8/2Pp4/8/8/8/2K5 w - - 0 2"};
+        REQUIRE(pinned != no_ep);
+        REQUIRE(chesslib::same_position(pinned, no_ep));
+        REQUIRE(chesslib::same_position(no_ep, pinned));
+    }
+
+    SECTION("the legal en passant target matters, not just its presence")
+    {
+        // Either black pawn could have just advanced; the white e5 pawn can take either.
+        board const d6 {"7k/8/8/3pPp2/8/8/8/K7 w - d6 0 2"};
+        board f6 {"7k/8/8/3pPp2/8/8/8/K7 w - f6 0 2"};
+        board no_ep {"7k/8/8/3pPp2/8/8/8/K7 w - - 0 2"};
+        board const later_d6 {"7k/8/8/3pPp2/8/8/8/K7 w - d6 0 12"};
+        REQUIRE(chesslib::same_position(d6, later_d6));
+        // A collision must not hide a difference in legal targets.
+        f6.set_hash(d6.hash());
+        no_ep.set_hash(d6.hash());
+        REQUIRE_FALSE(chesslib::same_position(d6, no_ep));
+        REQUIRE_FALSE(chesslib::same_position(no_ep, f6));
+        REQUIRE_FALSE(chesslib::same_position(d6, f6));
+    }
+
+    SECTION("side, blocked castling rights, piece type and color are significant")
+    {
+        board const base {"4k3/8/8/8/8/8/8/1N2KB1R w K - 0 1"};
+        for (auto fen : {"4k3/8/8/8/8/8/8/1N2KB1R b K - 0 1",
+                         "4k3/8/8/8/8/8/8/1N2KB1R w - - 0 1",
+                         "4k3/8/8/8/8/8/8/1B2KB1R w K - 0 1",
+                         "4k3/8/8/8/8/8/8/1n2KB1R w K - 0 1"}) {
+            CAPTURE(fen);
+            board other {fen};
+            // Force a hash collision: equal cached keys cannot establish equality.
+            other.set_hash(base.hash());
+            REQUIRE_FALSE(chesslib::same_position(base, other));
         }
     }
 }
