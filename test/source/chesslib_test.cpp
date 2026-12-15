@@ -503,11 +503,7 @@ TEST_CASE("zobrist", "[library]")
         h1 ^= zobrist::hasher::piece(
             i, j, tgt);  // putting the piece on its destination square
 
-        // account for en-passant square changes
-        auto const ep_before = b.enpassant();
-        if (ep_before != square::none) {
-            h1 ^= zobrist::hasher::enpassant_file(coord::file(ep_before));
-        }
+        // Neither opening push has a legal EP reply, so no EP hash delta is expected.
 
         auto const tmp = b;  // make a copy of my board
 
@@ -517,11 +513,6 @@ TEST_CASE("zobrist", "[library]")
         // make() now toggles side-to-move, which the hasher reflects via the
         // side constant. Account for it in the incremental update.
         h1 ^= zobrist::hasher::side_to_move();
-
-        auto const ep_after = b.enpassant();
-        if (ep_after != square::none) {
-            h1 ^= zobrist::hasher::enpassant_file(coord::file(ep_after));
-        }
 
         board::diff(tmp, b);
 
@@ -537,14 +528,6 @@ TEST_CASE("zobrist", "[library]")
 
         // reverse the side toggle
         h1 ^= zobrist::hasher::side_to_move();
-
-        // reverse the en-passant delta
-        if (ep_after != square::none) {
-            h1 ^= zobrist::hasher::enpassant_file(coord::file(ep_after));
-        }
-        if (ep_before != square::none) {
-            h1 ^= zobrist::hasher::enpassant_file(coord::file(ep_before));
-        }
 
         INFO(
             "Check end state (move made and undone, 2xincremental hash update");
@@ -646,6 +629,73 @@ TEST_CASE("zobrist", "[library]")
             REQUIRE(inserted);
             mm.undo();
         }
+    }
+}
+
+TEST_CASE("en passant position identity", "[library][zobrist]")
+{
+    struct example { const char* fen; int legal_captures; };
+    constexpr example cases[] {
+        {"7k/8/8/3p4/8/8/8/K7 w - d6 0 2", 0},     // no neighbouring pawn
+        {"7k/8/8/r4pPK/8/8/8/8 w - f6 0 2", 0},     // removing both pawns opens rank
+        {"2r4k/8/8/2Pp4/8/8/8/2K5 w - d6 0 2", 0},  // absolute file pin
+        {"2b4k/8/8/3pP3/8/7K/8/8 w - d6 0 2", 0},  // discovered check remains
+        {"7k/8/8/3pP3/4K3/8/8/8 w - d6 0 2", 1},   // capturing removes checking pawn
+        {"7k/2b5/8/3pP3/5K2/8/8/8 w - d6 0 2", 1}, // e5 is pinned; d6 still blocks bishop
+        {"2r4k/8/8/2PpP3/8/8/8/2K5 w - d6 0 2", 1}, // first candidate pinned, second legal
+        {"7k/8/8/2PpP3/8/8/8/K7 w - d6 0 2", 2},
+        {"8/8/8/8/R4Ppk/8/8/7K b - f3 0 2", 0},     // horizontal discovery for black
+        {"8/8/8/4k3/3Pp3/8/8/7K b - d3 0 2", 1},   // black EP evades pawn check
+        {"7k/8/8/pP6/8/8/8/K7 w - a6 0 2", 1},     // edge file; second candidate
+    };
+    for (auto const& [fen, count] : cases) {
+        CAPTURE(fen);
+        board b {fen};
+        auto const raw = b.export_fen();
+        REQUIRE(raw == fen);
+        auto without = raw;
+        auto const ep = b.enpassant();
+        without.replace(without.find(std::string(me::enum_name(ep))), 2, "-");
+        REQUIRE(b.has_legal_enpassant() == (count != 0));
+        REQUIRE((b.hash() != board(without).hash()) == (count != 0));
+
+        // A null transition is a side flip and an expired EP right; it is not an encoded move.
+        // Compare the two independently loaded states without inventing a move for replay.
+        auto passed = without;
+        passed[passed.find(' ') + 1] = b.white_to_move() ? 'b' : 'w';
+        auto const expired = count ? zobrist::hasher::enpassant_file(coord::file(ep)) : 0;
+        REQUIRE(board(passed).hash() == (b.hash() ^ zobrist::hasher::side_to_move() ^ expired));
+
+        // Reconstruct the last double push, then compare its incremental hash to FEN setup.
+        auto before = b;
+        auto const delta = b.white_to_move() ? coord::no : coord::so;
+        auto const src = static_cast<square>(ep + delta);
+        auto const dst = static_cast<square>(ep - delta);
+        before.move_piece(dst, src);
+        auto state = before.state();
+        state.side = b.white_to_move() ? side_to_move::black : side_to_move::white;
+        state.enpassant = square::none;
+        if (b.white_to_move()) { --state.fullmove_number; }
+        before.set_state(state);
+        before.set_hash(zobrist::hasher::recompute(before));
+        auto const prior = before;
+        move_maker push {before, move {.source_square = src, .target_square = dst, .double_pawn = 1}};
+        push.make();
+        REQUIRE(before == b);
+        push.undo();
+        REQUIRE(before == prior);
+
+        int ep_moves = 0;
+        for (auto const m : legal_moves(b)) {
+            ep_moves += m.enpassant;
+            move_maker reply {b, m};
+            reply.make();
+            REQUIRE(b.hash() == zobrist::hasher::recompute(b));
+            reply.undo();
+            REQUIRE(b.hash() == zobrist::hasher::recompute(b));
+            REQUIRE(b.export_fen() == raw);
+        }
+        REQUIRE(ep_moves == count);
     }
 }
 

@@ -57,6 +57,7 @@
 - Full hash: `zobrist::hasher{}(board)` — always available
 - Incremental building blocks: `hasher::piece()`, `hasher::enpassant_file()`, `hasher::side_to_move()` — for callers that maintain a running hash (e.g. the database import layer)
 - Convention: white-to-move is the baseline; XOR `side_to_move()` only when black to move
+- The en-passant file contributes only if the side to move has a legal en-passant capture. FEN export retains the raw target after every double pawn push.
 
 ### Move encoding
 - In-memory representation: `struct move` (21-bit bit-field, stack-friendly)

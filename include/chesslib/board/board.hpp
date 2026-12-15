@@ -52,7 +52,7 @@ class board
 
     template<piece... Pieces>
         requires(is_sliding_v<Pieces> && ...) || (!is_sliding_v<Pieces> && ...)
-    auto attacked_by(auto const& offsets, auto square_idx, auto side) const
+    static auto attacked_by(auto const& offsets, int square_idx, side_to_move side, auto const& at)
         -> bool
     {
         if (!coord::valid(square_idx)) {
@@ -63,18 +63,19 @@ class board
         for (auto const i : offsets) {
             if constexpr ((is_sliding_v<Pieces> && ...)) {
                 for (auto j = square_idx + i; coord::valid(j); j += i) {
-                    auto const p = piece_at(j);
+                    auto const [p, occupant] = at(j);
                     if (p == piece::none) {
                         continue;
                     }
-                    if (!(c == color_at(j) && is<Pieces...>(p))) {
+                    if (!(c == occupant && is<Pieces...>(p))) {
                         break;
                     }
                     return true;
                 }
             } else {
                 if (auto j = square_idx + i; coord::valid(j)) {
-                    if (!(c == color_at(j) && is<Pieces...>(piece_at(j)))) {
+                    auto const [p, occupant] = at(j);
+                    if (!(c == occupant && is<Pieces...>(p))) {
                         continue;
                     }
                     return true;
@@ -82,6 +83,20 @@ class board
             }
         }
         return false;
+    }
+
+    // Use either the real occupancy or the three changed squares of an EP capture.
+    static auto is_attacked_with(int i, side_to_move s, auto const& at) -> bool
+    {
+        using enum piece;
+        auto const pawn_capture_offsets = s == side_to_move::white
+            ? std::array {coord::sw, coord::se}
+            : std::array {coord::nw, coord::ne};
+        return attacked_by<pawn>(pawn_capture_offsets, i, s, at)
+            || attacked_by<knight>(knight_offsets, i, s, at)
+            || attacked_by<bishop, queen>(bishop_offsets, i, s, at)
+            || attacked_by<rook, queen>(rook_offsets, i, s, at)
+            || attacked_by<king>(king_offsets, i, s, at);
     }
 
     // private state
@@ -136,15 +151,7 @@ class board
 
     auto is_attacked(int i, side_to_move s) const -> bool
     {
-        using enum piece;
-        auto const pawn_capture_offsets = s == side_to_move::white
-            ? std::array {coord::sw, coord::se}
-            : std::array {coord::nw, coord::ne};
-        return attacked_by<pawn>(pawn_capture_offsets, i, s)
-            || attacked_by<knight>(knight_offsets, i, s)
-            || attacked_by<bishop, queen>(bishop_offsets, i, s)
-            || attacked_by<rook, queen>(rook_offsets, i, s)
-            || attacked_by<king>(king_offsets, i, s);
+        return is_attacked_with(i, s, [this](int j) { return (*this)[j]; });
     }
 
     auto is_attacked(square sq, side_to_move s) const -> bool
@@ -213,6 +220,8 @@ class board
     auto state() const -> board_state const& { return state_; }
     auto side() const -> side_to_move { return state_.side; }
     auto enpassant() const -> square { return state_.enpassant; }
+    // Unlike the raw FEN target, this determines whether EP affects position identity.
+    auto has_legal_enpassant() const -> bool;
     auto castling() const -> castling_rights { return state_.castling; }
 
     auto white_to_move() const -> bool

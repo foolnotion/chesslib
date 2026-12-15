@@ -250,7 +250,7 @@ auto hasher::recompute(chesslib::board const& b) -> uint64_t {
         h ^= ctable(static_cast<int>(s.castling));
     }
 
-    if (s.enpassant != square::none) {
+    if (s.enpassant != square::none && b.has_legal_enpassant()) {
         h ^= etable(coord::file(s.enpassant));
     }
 
