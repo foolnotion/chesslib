@@ -722,6 +722,23 @@ TEST_CASE("same position", "[library]")
         REQUIRE(chesslib::same_position(first, second));
     }
 
+    SECTION("an inert double push transposes with a knight move")
+    {
+        board pawn_last, knight_last;
+        san::replayer pawn_line {pawn_last}, knight_line {knight_last};
+        for (auto move : {"d4", "d5", "Nf3", "e6", "c4"}) {
+            REQUIRE(pawn_line.play(move).has_value());
+        }
+        for (auto move : {"d4", "d5", "c4", "e6", "Nf3"}) {
+            REQUIRE(knight_line.play(move).has_value());
+        }
+        REQUIRE(pawn_last.enpassant() == square::c3);
+        REQUIRE_FALSE(pawn_last.has_legal_enpassant());
+        REQUIRE(knight_last.enpassant() == square::none);
+        REQUIRE(chesslib::same_position(pawn_last, knight_last));
+        REQUIRE(pawn_last.hash() == knight_last.hash());
+    }
+
     SECTION("move counters distinguish snapshots but not positions")
     {
         board const base {"7k/8/8/8/8/8/8/K7 w - - 0 12"};

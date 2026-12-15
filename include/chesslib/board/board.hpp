@@ -220,7 +220,11 @@ class board
     auto state() const -> board_state const& { return state_; }
     auto side() const -> side_to_move { return state_.side; }
     auto enpassant() const -> square { return state_.enpassant; }
-    // Unlike the raw FEN target, this determines whether EP affects position identity.
+    // Returns true only if a pawn can capture en passant and leave its king out of check.
+    // When setting state manually, use square::none or an empty target square:
+    // with White to move, rank 6 with a black pawn on rank 5 of the same file;
+    // with Black to move, rank 3 with a white pawn on rank 4 of the same file.
+    // Such a target is valid even if no pawn can capture it; only a legal capture affects position identity.
     auto has_legal_enpassant() const -> bool;
     auto castling() const -> castling_rights { return state_.castling; }
 
