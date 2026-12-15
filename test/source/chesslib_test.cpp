@@ -637,6 +637,7 @@ TEST_CASE("en passant position identity", "[library][zobrist]")
     struct example { const char* fen; int legal_captures; };
     constexpr example cases[] {
         {"7k/8/8/3p4/8/8/8/K7 w - d6 0 2", 0},     // no neighbouring pawn
+        {"7k/8/8/1p6/8/1b6/8/K7 w - b6 0 2", 0},   // placement also contains "b6"
         {"7k/8/8/r4pPK/8/8/8/8 w - f6 0 2", 0},     // removing both pawns opens rank
         {"2r4k/8/8/2Pp4/8/8/8/2K5 w - d6 0 2", 0},  // absolute file pin
         {"2b4k/8/8/3pP3/8/7K/8/8 w - d6 0 2", 0},  // discovered check remains
@@ -654,10 +655,17 @@ TEST_CASE("en passant position identity", "[library][zobrist]")
         auto const raw = b.export_fen();
         REQUIRE(raw == fen);
         auto without = raw;
+        std::string::size_type ep_start = 0;
+        for (int field = 0; field < 3; ++field) {
+            ep_start = without.find(' ', ep_start) + 1;
+        }
+        without.replace(ep_start, without.find(' ', ep_start) - ep_start, "-");
+        board const no_ep {without};
         auto const ep = b.enpassant();
-        without.replace(without.find(std::string(me::enum_name(ep))), 2, "-");
+        REQUIRE(no_ep.enpassant() == square::none);
+        REQUIRE(b != no_ep);  // Board equality retains even an inert FEN target.
         REQUIRE(b.has_legal_enpassant() == (count != 0));
-        REQUIRE((b.hash() != board(without).hash()) == (count != 0));
+        REQUIRE((b.hash() != no_ep.hash()) == (count != 0));
 
         // A null transition is a side flip and an expired EP right; it is not an encoded move.
         // Compare the two independently loaded states without inventing a move for replay.

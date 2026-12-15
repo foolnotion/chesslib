@@ -58,6 +58,8 @@
 - Incremental building blocks: `hasher::piece()`, `hasher::enpassant_file()`, `hasher::side_to_move()` — for callers that maintain a running hash (e.g. the database import layer)
 - Convention: white-to-move is the baseline; XOR `side_to_move()` only when black to move
 - The en-passant file contributes only if the side to move has a legal en-passant capture. FEN export retains the raw target after every double pawn push.
+- Board equality compares the raw en-passant target square. Two otherwise identical boards therefore compare unequal but have the same hash if one has an uncapturable target and the other has none.
+- To update a running hash, XOR out the old en-passant file key before making the move if the mover has a legal en-passant capture. XOR in the new file key only after the board is fully updated, including the side to move, and only if the new side to move has a legal en-passant capture.
 
 ### Move encoding
 - In-memory representation: `struct move` (21-bit bit-field, stack-friendly)
