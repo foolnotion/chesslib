@@ -283,6 +283,9 @@ class board
     friend auto fen::write(board const& b) -> std::string;
 };  // board
 
+// Position identity for repetition: ignore move counters and uncapturable EP targets.
+auto same_position(board const& a, board const& b) -> bool;
+
 struct move_maker
 {
     explicit move_maker(board& b, move m)

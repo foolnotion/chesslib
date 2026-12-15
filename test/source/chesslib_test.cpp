@@ -707,6 +707,75 @@ TEST_CASE("en passant position identity", "[library][zobrist]")
     }
 }
 
+TEST_CASE("same position", "[library]")
+{
+    SECTION("different move orders transpose")
+    {
+        board first, second;
+        san::replayer a {first}, b {second};
+        for (auto move : {"Nf3", "Nf6", "g3", "g6"}) {
+            REQUIRE(a.play(move).has_value());
+        }
+        for (auto move : {"g3", "g6", "Nf3", "Nf6"}) {
+            REQUIRE(b.play(move).has_value());
+        }
+        REQUIRE(chesslib::same_position(first, second));
+    }
+
+    SECTION("move counters distinguish snapshots but not positions")
+    {
+        board const base {"7k/8/8/8/8/8/8/K7 w - - 0 12"};
+        for (auto fen : {"7k/8/8/8/8/8/8/K7 w - - 7 12",
+                         "7k/8/8/8/8/8/8/K7 w - - 0 23"}) {
+            CAPTURE(fen);
+            board const other {fen};
+            REQUIRE(base != other);
+            REQUIRE(chesslib::same_position(base, other));
+        }
+    }
+
+    SECTION("a pinned pawn cannot exercise the en passant right")
+    {
+        // Capturing on d6 would expose the white king on c1 to the rook on c8.
+        board const pinned {"2r4k/8/8/2Pp4/8/8/8/2K5 w - d6 0 2"};
+        board const no_ep {"2r4k/8/8/2Pp4/8/8/8/2K5 w - - 0 2"};
+        REQUIRE(pinned != no_ep);
+        REQUIRE(chesslib::same_position(pinned, no_ep));
+        REQUIRE(chesslib::same_position(no_ep, pinned));
+    }
+
+    SECTION("the legal en passant target matters, not just its presence")
+    {
+        // Either black pawn could have just advanced; the white e5 pawn can take either.
+        board const d6 {"7k/8/8/3pPp2/8/8/8/K7 w - d6 0 2"};
+        board f6 {"7k/8/8/3pPp2/8/8/8/K7 w - f6 0 2"};
+        board no_ep {"7k/8/8/3pPp2/8/8/8/K7 w - - 0 2"};
+        board const later_d6 {"7k/8/8/3pPp2/8/8/8/K7 w - d6 0 12"};
+        REQUIRE(chesslib::same_position(d6, later_d6));
+        // A collision must not hide a difference in legal targets.
+        f6.set_hash(d6.hash());
+        no_ep.set_hash(d6.hash());
+        REQUIRE_FALSE(chesslib::same_position(d6, no_ep));
+        REQUIRE_FALSE(chesslib::same_position(no_ep, f6));
+        REQUIRE_FALSE(chesslib::same_position(d6, f6));
+    }
+
+    SECTION("side, blocked castling rights, piece type and color are significant")
+    {
+        board const base {"4k3/8/8/8/8/8/8/1N2KB1R w K - 0 1"};
+        for (auto fen : {"4k3/8/8/8/8/8/8/1N2KB1R b K - 0 1",
+                         "4k3/8/8/8/8/8/8/1N2KB1R w - - 0 1",
+                         "4k3/8/8/8/8/8/8/1B2KB1R w K - 0 1",
+                         "4k3/8/8/8/8/8/8/1n2KB1R w K - 0 1"}) {
+            CAPTURE(fen);
+            board other {fen};
+            // Force a hash collision: equal cached keys cannot establish equality.
+            other.set_hash(base.hash());
+            REQUIRE_FALSE(chesslib::same_position(base, other));
+        }
+    }
+}
+
 TEST_CASE("legal_moves count", "[library]")
 {
     // known perft(1) counts from chessprogramming.org

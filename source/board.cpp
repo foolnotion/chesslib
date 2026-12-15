@@ -56,6 +56,20 @@ auto board::has_legal_enpassant() const -> bool {
     return false;
 }
 
+auto same_position(board const& a, board const& b) -> bool {
+    if (a.side() != b.side() || a.castling() != b.castling()) { return false; }
+    constexpr auto n = static_cast<int>(coord::nrow);
+    for (int rank = 0; rank < n; ++rank) {
+        for (int file = 0; file < n; ++file) {
+            auto const sq = coord::square_index(rank, file);
+            if (a[sq] != b[sq]) { return false; }
+        }
+    }
+    // With identical placement and turn, a shared target permits the same captures.
+    return a.enpassant() == b.enpassant()
+        || (!a.has_legal_enpassant() && !b.has_legal_enpassant());
+}
+
 // board debugging
 auto board::diff(board const& a, board const& b) -> void {
     for (auto i = 0; std::cmp_less(i, encoding::length); ++i) {
