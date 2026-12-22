@@ -1103,6 +1103,99 @@ TEST_CASE("uci", "[library]")
     }
 }
 
+TEST_CASE("SAN rejects non-pawn promotions without changing the board",
+          "[library][san]")
+{
+    auto check = [](std::string_view fen,
+                    std::string_view invalid,
+                    std::string_view valid,
+                    square src,
+                    square tgt)
+    {
+        board b {fen};
+        auto const original_fen = b.export_fen();
+        auto const original_state = b.state();
+        auto const original_hash = b.hash();
+        auto unchanged = [&]
+        {
+            REQUIRE(b.export_fen() == original_fen);
+            REQUIRE(b.state() == original_state);
+            REQUIRE(b.hash() == original_hash);
+            REQUIRE(zobrist::hasher::recompute(b) == original_hash);
+        };
+
+        auto const mutable_result = san::from_string(b, invalid);
+        REQUIRE_FALSE(mutable_result.has_value());
+        REQUIRE(mutable_result.error() == san::error::no_matching_move);
+        unchanged();
+
+        auto const const_result = san::from_string(std::as_const(b), invalid);
+        REQUIRE_FALSE(const_result.has_value());
+        REQUIRE(const_result.error() == san::error::no_matching_move);
+        unchanged();
+
+        san::replayer replay {b};
+        auto const replay_result = replay.play(invalid);
+        REQUIRE_FALSE(replay_result.has_value());
+        REQUIRE(replay_result.error() == san::error::no_matching_move);
+        unchanged();
+
+        auto const legal = san::from_string(b, valid);
+        REQUIRE(legal.has_value());
+        REQUIRE(legal->source_square == src);
+        REQUIRE(legal->target_square == tgt);
+        REQUIRE(legal->promotion == 0);
+        REQUIRE(san::to_string(b, *legal) == valid);
+        unchanged();
+    };
+
+    SECTION("knight")
+    {
+        check("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+              "Nf3=Q",
+              "Nf3",
+              square::g1,
+              square::f3);
+    }
+    SECTION("king")
+    {
+        check("4k3/8/8/8/8/8/8/4K3 w - - 7 12",
+              "Kd2=Q",
+              "Kd2",
+              square::e1,
+              square::d2);
+    }
+}
+
+TEST_CASE("SAN legal pawn promotion remains accepted", "[library][san]")
+{
+    board b {"8/P6k/8/8/8/8/8/4K3 w - - 0 1"};
+    auto const initial_fen = b.export_fen();
+    auto const initial_state = b.state();
+    auto const initial_hash = b.hash();
+
+    for (auto const text : {"a8=Q", "a8Q"}) {
+        auto const result = san::from_string(b, text);
+        REQUIRE(result.has_value());
+        REQUIRE(result->source_square == square::a7);
+        REQUIRE(result->target_square == square::a8);
+        REQUIRE(result->promotion == static_cast<u8>(piece::queen));
+        auto const const_result = san::from_string(std::as_const(b), text);
+        REQUIRE(const_result.has_value());
+        REQUIRE(const_result->promotion == static_cast<u8>(piece::queen));
+        REQUIRE(b.export_fen() == initial_fen);
+        REQUIRE(b.state() == initial_state);
+        REQUIRE(b.hash() == initial_hash);
+    }
+
+    san::replayer replay {b};
+    auto const result = replay.play("a8=Q");
+    REQUIRE(result.has_value());
+    REQUIRE(b.piece_at(square::a8) == piece::queen);
+    REQUIRE(b.piece_at(square::a7) == piece::none);
+    REQUIRE(b.hash() == zobrist::hasher::recompute(b));
+}
+
 TEST_CASE("san", "[library]")
 {
     SECTION("to_string - quiet pawn push")
