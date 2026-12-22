@@ -61,18 +61,22 @@ namespace chesslib::fen {
                         auto sq = row - 1;
                         auto file_count = 0;
                         for (auto c : line) {
-                            if (std::isdigit(c) != 0) {
+                            auto const byte = static_cast<unsigned char>(c);
+                            if (std::isdigit(byte) != 0) {
                                 auto skip = c - '0';
                                 if (skip < 1 || skip > 8) { return make_error(error::invalid_piece_placement, line); }
                                 sq += skip;
                                 file_count += skip;
                             }
-                            else if (std::isalpha(c) != 0) {
+                            else if (std::isalpha(byte) != 0) {
                                 sq += 1;
                                 file_count += 1;
                                 if (!coord::valid(sq)) { return make_error(error::invalid_piece_placement, line); }
-                                auto col     = std::isupper(c) != 0 ? color::white : color::black;
-                                auto pic     = char2piece(static_cast<char>(std::tolower(c)));
+                                auto col = std::isupper(byte) != 0
+                                    ? color::white
+                                    : color::black;
+                                auto pic = char2piece(
+                                    static_cast<char>(std::tolower(byte)));
                                 if (pic == piece::none) { return make_error(error::invalid_piece_placement, line); }
                                 b.pieces_[static_cast<size_t>(sq)] = pic;
                                 b.colors_[static_cast<size_t>(sq)] = col;
@@ -95,19 +99,22 @@ namespace chesslib::fen {
                     break;
                 }
                 case fen_record::active_color: {
-                    if (std::ranges::empty(field)) {
-                        return tl::unexpected(parse_error{.reason = error::invalid_active_color, .input = {}});
-                    }
-                    auto c = field.front();
-                    if (c != 'w' && c != 'b') {
+                    auto const sv =
+                        std::string_view {field.begin(), field.end()};
+                    if (sv != "w" && sv != "b") {
                         return make_error(error::invalid_active_color, field);
                     }
-                    b.state_.side = c == 'w' ? side_to_move::white : side_to_move::black;
+                    b.state_.side =
+                        sv == "w" ? side_to_move::white : side_to_move::black;
                     break;
                 }
                 case fen_record::castling_availability: {
                     auto const sv = std::string_view{field.begin(), field.end()};
                     u8 castling = 0;
+                    if (sv.empty()) {
+                        return make_error(error::invalid_castling_availability,
+                                          field);
+                    }
                     if (sv == "-") {
                         state.castling = static_cast<castling_rights>(0);
                         break;

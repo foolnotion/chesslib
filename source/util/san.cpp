@@ -199,6 +199,9 @@ auto enumerate_candidates(board& b, piece p, int tgt_sq, u8 promo,
     };
 
     candidate_list candidates;
+    if (p != piece::pawn && promo != 0) {
+        return candidates;
+    }
 
     auto push_cand = [&](int src_sq, u8 cap, u8 dbl, u8 enp) {
         candidates.push_back(move{
