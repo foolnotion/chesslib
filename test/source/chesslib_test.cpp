@@ -873,6 +873,35 @@ TEST_CASE("fen errors", "[library]")
         REQUIRE(result.error().input == "x");
     }
 
+    SECTION("active color must be a complete field")
+    {
+        for (auto const* color : {"white", "bXYZ", "ww", "B", ""}) {
+            auto const input =
+                std::string {"4k3/8/8/8/8/8/8/4K3 "} + color + " - - 0 1";
+            auto result = read(input);
+            REQUIRE(!result);
+            REQUIRE(result.error().reason == error::invalid_active_color);
+            REQUIRE(result.error().input == color);
+        }
+        REQUIRE(read("4k3/8/8/8/8/8/8/4K3 w - - 0 1"));
+        REQUIRE(read("4k3/8/8/8/8/8/8/4K3 b Kq - 0 1"));
+    }
+
+    SECTION("empty castling field")
+    {
+        auto result = read("4k3/8/8/8/8/8/8/4K3 w  - 0 1");
+        REQUIRE(!result);
+        REQUIRE(result.error().reason == error::invalid_castling_availability);
+        REQUIRE(result.error().input.empty());
+    }
+
+    SECTION("non-ASCII piece placement")
+    {
+        auto result = read("4k3/8/8/8/8/8/8/4K2\x80 w - - 0 1");
+        REQUIRE(!result);
+        REQUIRE(result.error().reason == error::invalid_piece_placement);
+    }
+
     SECTION("invalid halfmove clock")
     {
         auto result =
@@ -1031,6 +1060,33 @@ TEST_CASE("uci", "[library]")
         REQUIRE(!uci::from_string(b, "xyz").has_value());
         REQUIRE(!uci::from_string(b, "").has_value());
         REQUIRE(!uci::from_string(b, "e2e4e5x").has_value());
+    }
+
+    SECTION("from_string - promotion suffix validation")
+    {
+        board b;
+        for (auto const* input :
+             {"e2e4x", "e2e4!", "e2e4p", "e2e4k", "e2e4q", "e2e4\xff"})
+        {
+            CAPTURE(input);
+            REQUIRE_FALSE(uci::from_string(b, input));
+        }
+
+        board promotion {"8/P6k/8/8/8/8/8/4K3 w - - 0 1"};
+        for (auto const* input : {"a7a8q",
+                                  "a7a8r",
+                                  "a7a8b",
+                                  "a7a8n",
+                                  "a7a8Q",
+                                  "a7a8R",
+                                  "a7a8B",
+                                  "a7a8N"})
+        {
+            CAPTURE(input);
+            REQUIRE(uci::from_string(promotion, input));
+        }
+        REQUIRE_FALSE(uci::from_string(promotion, "a7a8"));
+        REQUIRE_FALSE(uci::from_string(promotion, "a7a8p"));
     }
 
     SECTION("round-trip - all starting position moves")

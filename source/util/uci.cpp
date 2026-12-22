@@ -62,6 +62,11 @@ auto from_string(board const& b, std::string_view s) -> tl::expected<move, std::
     auto const promo = (s.size() == 5) ? char2piece(static_cast<char>(std::tolower(
                                               static_cast<unsigned char>(s[4]))))
                                         : piece::none;
+    if (s.size() == 5 && promo != piece::queen && promo != piece::rook
+        && promo != piece::bishop && promo != piece::knight)
+    {
+        return tl::unexpected {std::string {s}};
+    }
 
     auto result = find_legal_move(b, [&](move const& m) {
         if (m.source_square != static_cast<u8>(src)) { return false; }
