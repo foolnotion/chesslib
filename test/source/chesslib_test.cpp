@@ -902,6 +902,47 @@ TEST_CASE("fen errors", "[library]")
         REQUIRE(result.error().reason == error::invalid_piece_placement);
     }
 
+    SECTION("malformed piece-placement rank count and width")
+    {
+        for (auto const* placement : {
+                 "4k3/8/8/8/8/8/4K3",
+                 "",
+                 "4k3/8/8/8/8/8/8/4K3/8",
+                 "4k3/8/8/8/8/8/8/4K3/",
+                 "4k3/8/8/8/8/8/8/4K3/p7",
+                 "4k3/8/8/8/8/8/8/4K3/8/8/8/8/8/8/8/8/p7",
+             })
+        {
+            auto const input = std::string {placement} + " w - - 0 1";
+            CAPTURE(input);
+            auto result = read(input);
+            REQUIRE(!result);
+            REQUIRE(result.error().reason == error::invalid_piece_placement);
+            REQUIRE(result.error().input == placement);
+        }
+
+        for (auto const& [placement, bad_rank] :
+             std::initializer_list<std::pair<char const*, char const*>> {
+                 {"4k2/8/8/8/8/8/8/4K3", "4k2"},
+                 {"/8/8/8/8/8/8/4K3", ""},
+                 {"4k03/8/8/8/8/8/8/4K3", "4k03"},
+                 {"9/8/8/8/8/8/8/4K2k", "9"},
+                 {"4k3p/8/8/8/8/8/8/4K3", "4k3p"},
+                 {"4k4/8/8/8/8/8/8/4K3", "4k4"},
+                 {"4k3/88P/8/8/8/8/8/4K3", "88P"},
+                 {"888888888888888888P/8/8/8/8/8/8/4K2k",
+                  "888888888888888888P"},
+             })
+        {
+            auto const input = std::string {placement} + " w - - 0 1";
+            CAPTURE(input);
+            auto result = read(input);
+            REQUIRE(!result);
+            REQUIRE(result.error().reason == error::invalid_piece_placement);
+            REQUIRE(result.error().input == bad_rank);
+        }
+    }
+
     SECTION("invalid halfmove clock")
     {
         auto result =
