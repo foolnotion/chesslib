@@ -52,30 +52,35 @@ namespace chesslib::fen {
         for (auto field : std::ranges::views::split(fen, ' ')) {
             switch(n++) {
                 case fen_record::piece_placement: {
-                    auto row = static_cast<i32>(square::a8);
                     auto rank_count = 0;
                     auto white_kings = 0;
                     auto black_kings = 0;
                     for (auto line : std::ranges::views::split(field, '/')) {
+                        if (rank_count >= 8) {
+                            return make_error(error::invalid_piece_placement, field);
+                        }
+                        auto const row = coord::square_index(7 - rank_count, 0);
                         rank_count++;
-                        auto sq = row - 1;
                         auto file_count = 0;
                         for (auto c : line) {
                             auto const byte = static_cast<unsigned char>(c);
                             if (std::isdigit(byte) != 0) {
-                                auto skip = c - '0';
-                                if (skip < 1 || skip > 8) { return make_error(error::invalid_piece_placement, line); }
-                                sq += skip;
+                                auto const skip = c - '0';
+                                if (skip < 1 || skip > 8 - file_count) {
+                                    return make_error(error::invalid_piece_placement, line);
+                                }
                                 file_count += skip;
                             }
                             else if (std::isalpha(byte) != 0) {
-                                sq += 1;
+                                if (file_count >= 8) {
+                                    return make_error(error::invalid_piece_placement, line);
+                                }
+                                auto const sq = row + file_count;
                                 file_count += 1;
-                                if (!coord::valid(sq)) { return make_error(error::invalid_piece_placement, line); }
-                                auto col = std::isupper(byte) != 0
+                                auto const col = std::isupper(byte) != 0
                                     ? color::white
                                     : color::black;
-                                auto pic = char2piece(
+                                auto const pic = char2piece(
                                     static_cast<char>(std::tolower(byte)));
                                 if (pic == piece::none) { return make_error(error::invalid_piece_placement, line); }
                                 b.pieces_[static_cast<size_t>(sq)] = pic;
@@ -92,7 +97,6 @@ namespace chesslib::fen {
                             }
                         }
                         if (file_count != 8) { return make_error(error::invalid_piece_placement, line); }
-                        row -= coord::ncol;
                     }
                     if (rank_count != 8) { return make_error(error::invalid_piece_placement, field); }
                     if (white_kings != 1 || black_kings != 1) { return make_error(error::invalid_piece_placement, field); }
