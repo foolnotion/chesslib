@@ -10,7 +10,6 @@ if(NOT chesslib_SHARED_LIBS)
 endif()
 
 find_dependency(magic_enum CONFIG)
-find_dependency(small_vector CONFIG)
 find_dependency(tl-expected CONFIG)
 find_dependency(unordered_dense CONFIG)
 

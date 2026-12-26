@@ -166,5 +166,14 @@ Make sure you launch your editor of choice from the console with the above
 script sourced. Look for `(Debug)` in the prompt to confirm, then run e.g.
 `code .` for VScode or `devenv .` for Visual Studio.
 
+## Windows CI dependency pins
+
+The Windows installed-consumer job in `.github/workflows/ci.yml` does not use
+the runner's vcpkg. It checks out vcpkg at the `builtin-baseline` commit of
+`ci/windows-deps/vcpkg.json` and installs that manifest. To update the
+dependencies, change the baseline and the `version>=` entries together (keep
+each `version>=` equal to the baseline's version, since CI uses a shallow vcpkg
+checkout).
+
 [1]: https://cmake.org/cmake/help/latest/manual/cmake-presets.7.html
 [2]: https://cmake.org/download/

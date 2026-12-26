@@ -3,12 +3,14 @@
 
 #include <cstdint>
 
+#include "chesslib/chesslib_export.hpp"
+
 namespace chesslib {
 class board;
 
 namespace zobrist {
 
-struct hasher {
+struct CHESSLIB_EXPORT hasher {
     auto operator()(board const& b) const -> uint64_t;
     static auto recompute(board const& b) -> uint64_t;
 

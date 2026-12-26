@@ -6,6 +6,8 @@
 #include <string_view>
 #include <tl/expected.hpp>
 
+#include "chesslib/chesslib_export.hpp"
+
 namespace chesslib {
     class board;
 
@@ -37,12 +39,12 @@ namespace fen {
     };
 
     // Primary non-throwing entry point. Returns an error if the FEN is malformed.
-    auto read(std::string_view fen) -> tl::expected<board, parse_error>;
+    CHESSLIB_EXPORT auto read(std::string_view fen) -> tl::expected<board, parse_error>;
 
     // Convenience wrapper — throws std::runtime_error on parse failure.
-    auto read_or_throw(std::string_view fen) -> board;
+    CHESSLIB_EXPORT auto read_or_throw(std::string_view fen) -> board;
 
-    auto write(board const& b) -> std::string;
+    CHESSLIB_EXPORT auto write(board const& b) -> std::string;
 } // namespace fen
 } // namespace chesslib
 

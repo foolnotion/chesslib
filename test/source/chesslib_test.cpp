@@ -1,5 +1,8 @@
 #include <deque>
 #include <fstream>
+#include <ranges>
+#include <stdexcept>
+#include <type_traits>
 
 #include <ankerl/unordered_dense.h>
 #include <catch2/catch_test_macros.hpp>
@@ -7,6 +10,7 @@
 #include <chesslib/chesslib.hpp>
 #include <chesslib/core/types.hpp>
 #include <chesslib/core/zobrist.hpp>
+#include <chesslib/util/perft.hpp>
 #include <chesslib/util/san_replay.hpp>
 #include <fmt/color.h>
 #include <fmt/core.h>
@@ -390,13 +394,15 @@ TEST_CASE("rampart", "[library]")
         gen.moves(moves);
 
         auto tmp = b;
-        auto move_invalid = [&](auto const& m)
-        { return move_maker {b, m}.check(); };
-        moves.erase(std::remove_if(moves.begin(), moves.end(), move_invalid),
-                    moves.end());
+        move_list legal;
+        for (auto const& m : moves) {
+            if (!move_maker {b, m}.check()) {
+                legal.push_back(m);
+            }
+        }
         ASSERT(tmp == b);
 
-        auto computed_moves = helpers::format_moves(b, moves);
+        auto computed_moves = helpers::format_moves(b, legal);
         std::ranges::sort(computed_moves);
         auto color = expected_moves == computed_moves ? fmt::color::green
                                                       : fmt::color::red;
@@ -475,6 +481,24 @@ TEST_CASE("rampart", "[library]")
         json data = json::parse(f);
         std::ranges::for_each(data["testCases"], check_case);
     }
+}
+
+// recompute() must keep all 64 bits of the keys. `unsigned long` is 32 bits on
+// Windows, where a truncated accumulator makes a full recompute disagree with
+// the incrementally updated hash after the first move.
+TEST_CASE("zobrist recompute keeps 64-bit keys", "[library][zobrist]")
+{
+    chesslib::board b {};
+    REQUIRE((b.hash() >> 32U) != 0U);
+
+    auto const e4 = chesslib::find_legal_move(b, square::e2, square::e4);
+    REQUIRE(e4.has_value());
+    chesslib::move_maker mm {b, *e4};
+    mm.make();
+    REQUIRE((b.hash() >> 32U) != 0U);
+    REQUIRE(b.hash() == zobrist::hasher::recompute(b));
+    mm.undo();
+    REQUIRE(b.hash() == zobrist::hasher::recompute(b));
 }
 
 TEST_CASE("zobrist", "[library]")
@@ -1144,6 +1168,128 @@ TEST_CASE("uci", "[library]")
     }
 }
 
+TEST_CASE("coordinate lookup returns fully flagged legal moves", "[library][moves]")
+{
+    SECTION("ordinary move and wrong side")
+    {
+        board b;
+        auto const found = find_legal_move(b, square::e2, square::e4);
+        REQUIRE(found.has_value());
+        auto const resolved = found.value_or(chesslib::move {});
+        CHECK(resolved.double_pawn == 1);
+        CHECK(resolved.capture == 0);
+        CHECK_FALSE(find_legal_move(b, square::e7, square::e5));
+        CHECK_FALSE(find_legal_move(b, static_cast<square>(8), square::e4));
+        CHECK_FALSE(find_legal_move(b, square::e2, square::e4, piece::king));
+    }
+
+    SECTION("castling")
+    {
+        board b {"r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1"};
+        auto const found = find_legal_move(b, square::e1, square::g1);
+        REQUIRE(found.has_value());
+        CHECK(found.value_or(chesslib::move {}).castling == 1);
+        CHECK_FALSE(find_legal_move(
+            b, square::e1, square::g1, piece::queen));
+    }
+
+    SECTION("en passant and pinned en passant")
+    {
+        board legal {
+            "rnbqkbnr/ppp1pppp/8/3pP3/8/8/PPPP1PPP/RNBQKBNR w KQkq d6 0 1"};
+        auto const found = find_legal_move(legal, square::e5, square::d6);
+        REQUIRE(found.has_value());
+        auto const resolved = found.value_or(chesslib::move {});
+        CHECK(resolved.enpassant == 1);
+        CHECK(resolved.capture == 1);
+
+        board pinned {"4k3/8/8/r4pPK/8/8/8/8 w - f6 0 1"};
+        CHECK_FALSE(find_legal_move(pinned, square::g5, square::f6));
+    }
+
+    SECTION("promotions and pins")
+    {
+        board promotion {"1r6/P6k/8/8/8/8/8/4K3 w - - 0 1"};
+        auto const found =
+            find_legal_move(promotion, square::a7, square::b8, piece::knight);
+        REQUIRE(found.has_value());
+        auto const resolved = found.value_or(chesslib::move {});
+        CHECK(resolved.promotion == static_cast<u8>(piece::knight));
+        CHECK(resolved.capture == 1);
+        CHECK_FALSE(find_legal_move(promotion, square::a7, square::a8));
+
+        board pinned {"4r1k1/8/8/8/8/8/4R3/4K3 w - - 0 1"};
+        CHECK_FALSE(find_legal_move(pinned, square::e2, square::f2));
+        REQUIRE(find_legal_move(pinned, square::e2, square::e8));
+    }
+
+    SECTION("both overloads preserve board state and hash")
+    {
+        for (auto const* fen : {
+                 "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1",
+                 "rnbqkbnr/ppp1pppp/8/3pP3/8/8/PPPP1PPP/RNBQKBNR w KQkq d6 0 1",
+                 "1r6/P6k/8/8/8/8/8/4K3 w - - 0 1",
+                 "4r1k1/8/8/8/8/8/4R3/4K3 w - - 0 1",
+             }) {
+            board b {fen};
+            auto const before = b;
+            auto const before_hash = b.hash();
+            auto const moves = legal_moves(b);
+            REQUIRE_FALSE(moves.empty());
+            auto const expected = moves[0];
+            auto const promotion = expected.promotion == 0
+                ? piece::none
+                : static_cast<piece>(expected.promotion);
+            REQUIRE(find_legal_move(
+                b, static_cast<square>(expected.source_square),
+                static_cast<square>(expected.target_square), promotion));
+            CHECK(b == before);
+            CHECK(b.hash() == before_hash);
+            CHECK(b.hash() == zobrist::hasher::recompute(b));
+
+            CHECK_FALSE(find_legal_move(
+                b, static_cast<square>(8), square::a8));
+            CHECK(b == before);
+            CHECK(b.hash() == before_hash);
+            CHECK(b.hash() == zobrist::hasher::recompute(b));
+        }
+    }
+
+    SECTION("const board is unchanged")
+    {
+        board const b;
+        auto const initial = b.export_fen();
+        REQUIRE(find_legal_move(b, square::g1, square::f3));
+        CHECK(b.export_fen() == initial);
+    }
+
+    SECTION("matches every full-generator move")
+    {
+        for (auto const* fen : {
+                 "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1",
+                 "rnbqkbnr/ppp1pppp/8/3pP3/8/8/PPPP1PPP/RNBQKBNR w KQkq d6 0 1",
+                 "1r6/P6k/8/8/8/8/8/4K3 w - - 0 1",
+             }) {
+            board b {fen};
+            for (auto const& expected : legal_moves(b)) {
+                auto const promotion = expected.promotion == 0
+                    ? piece::none
+                    : static_cast<piece>(expected.promotion);
+                auto const found = find_legal_move(
+                    b, static_cast<square>(expected.source_square),
+                    static_cast<square>(expected.target_square), promotion);
+                REQUIRE(found.has_value());
+                auto const resolved = found.value_or(chesslib::move {});
+                CHECK(resolved.capture == expected.capture);
+                CHECK(resolved.double_pawn == expected.double_pawn);
+                CHECK(resolved.enpassant == expected.enpassant);
+                CHECK(resolved.castling == expected.castling);
+                CHECK(resolved.promotion == expected.promotion);
+            }
+        }
+    }
+}
+
 TEST_CASE("SAN rejects non-pawn promotions without changing the board",
           "[library][san]")
 {
@@ -1673,6 +1819,76 @@ TEST_CASE("move codec", "[library]")
             roundtrip(m);
         }
     }
+}
+
+TEST_CASE("move_list is a fixed-capacity, inline-storage static_vector", "[library][move_list]")
+{
+    static_assert(std::is_same_v<move_list, static_vector<move, 256>>);
+    static_assert(move_list_capacity == 256);
+    static_assert(move_list::capacity() == 256);
+    static_assert(std::ranges::contiguous_range<move_list>);
+    // The list is stored inline in its owner.
+    static_assert(sizeof(move_list) < 256 * sizeof(move) + 2 * sizeof(void*));
+
+    board b;
+    auto const moves = legal_moves(b);
+    REQUIRE(moves.size() == 20);
+    CHECK(moves.capacity() == 256);
+    CHECK_FALSE(moves.empty());
+    CHECK(moves.end() - moves.begin() == 20);
+
+    // Copies are independent and compare element-wise with the original.
+    auto copy = moves;
+    REQUIRE(copy.size() == moves.size());
+    copy[0].capture = 1;
+    CHECK(moves[0].capture == 0);
+    for (std::size_t i = 1; i < moves.size(); ++i) {
+        CHECK(copy[i].source_square == moves[i].source_square);
+        CHECK(copy[i].target_square == moves[i].target_square);
+    }
+
+    // A list returned from legal_moves can be moved and reused.
+    auto moved = std::move(copy);
+    CHECK(moved.size() == 20);
+    CHECK(copy.empty());  // NOLINT(bugprone-use-after-move): documented moved-from state
+    moved.clear();
+    CHECK(moved.empty());
+    move_generator {b}.moves(moved);
+    CHECK(moved.size() == 20);
+}
+
+TEST_CASE("move_list holds the largest known legal move count", "[library][move_list]")
+{
+    // 218 legal moves: the maximum known for any reachable position.
+    board b {"R6R/3Q4/1Q4Q1/4Q3/2Q4Q/Q4Q2/pp1Q4/kBNN1KB1 w - - 0 1"};
+    auto const moves = legal_moves(b);
+    CHECK(moves.size() == 218);
+    CHECK(moves.size() <= moves.capacity());
+}
+
+TEST_CASE("move generation reports pseudo-legal overflow instead of growing or truncating",
+          "[library][move_list]")
+{
+    // An (unreachable) position with 265 pseudo-legal moves, more than the
+    // fixed move_list capacity of 256. Generation must fail deterministically
+    // and leave the board untouched.
+    constexpr auto fen = "QQQQQQNk/Q5RN/Q6Q/Q6Q/Q6Q/Q6Q/Q6Q/KQQQQQQQ w - - 0 1";
+    board b {fen};
+    auto const before = b;
+
+    move_list moves;
+    CHECK_THROWS_AS(move_generator {b}.moves(moves), std::length_error);
+    CHECK(moves.size() == move_list_capacity);  // filled to capacity, nothing beyond
+    CHECK(b == before);
+
+    CHECK_THROWS_AS(legal_moves(b), std::length_error);
+    CHECK(b == before);
+    CHECK_THROWS_AS(chesslib::perft(fen, 1), std::length_error);
+
+    // The failure does not poison later use of the board or the list.
+    CHECK(legal_moves(board {}).size() == 20);
+    move_generator {board {}}.moves(moves);
+    CHECK(moves.size() == 20);
 }
 
 }  // namespace chesslib::test
