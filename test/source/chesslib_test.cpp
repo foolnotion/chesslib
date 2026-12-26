@@ -483,6 +483,24 @@ TEST_CASE("rampart", "[library]")
     }
 }
 
+// recompute() must keep all 64 bits of the keys. `unsigned long` is 32 bits on
+// Windows, where a truncated accumulator makes a full recompute disagree with
+// the incrementally updated hash after the first move.
+TEST_CASE("zobrist recompute keeps 64-bit keys", "[library][zobrist]")
+{
+    chesslib::board b {};
+    REQUIRE((b.hash() >> 32U) != 0U);
+
+    auto const e4 = chesslib::find_legal_move(b, square::e2, square::e4);
+    REQUIRE(e4.has_value());
+    chesslib::move_maker mm {b, *e4};
+    mm.make();
+    REQUIRE((b.hash() >> 32U) != 0U);
+    REQUIRE(b.hash() == zobrist::hasher::recompute(b));
+    mm.undo();
+    REQUIRE(b.hash() == zobrist::hasher::recompute(b));
+}
+
 TEST_CASE("zobrist", "[library]")
 {
     auto const* fen =

@@ -238,7 +238,8 @@ auto hasher::operator()(chesslib::board const& b) const -> uint64_t {
 }
 
 auto hasher::recompute(chesslib::board const& b) -> uint64_t {
-    auto h{0UL};
+    // Must be exactly 64 bits: `unsigned long` is 32 bits on LLP64 (Windows).
+    uint64_t h{0};
 
     auto const& s = b.state();
     for (auto k = 0; std::cmp_less(k, encoding::length); ++k) {
