@@ -352,6 +352,75 @@ auto parse_castle_move(board const& b, bool kingside) -> tl::expected<move, erro
 
 } // namespace detail
 
+} // namespace chesslib::san
+
+namespace chesslib {
+
+auto find_legal_move(board& b, square source, square target, piece promotion)
+    -> std::optional<move>
+{
+    auto const source_index = static_cast<int>(source);
+    auto const target_index = static_cast<int>(target);
+    if (!coord::valid(source_index) || !coord::valid(target_index)) {
+        return std::nullopt;
+    }
+
+    auto const moving_piece = b.piece_at(source);
+    auto const moving_color = b.color_at(source);
+    auto const side = b.white_to_move() ? color::white : color::black;
+    if (moving_piece == piece::none || moving_color != side) {
+        return std::nullopt;
+    }
+
+    if (promotion != piece::none &&
+        promotion != piece::knight && promotion != piece::bishop &&
+        promotion != piece::rook && promotion != piece::queen) {
+        return std::nullopt;
+    }
+
+    // Castling validation is delegated to the full generator. Its legality
+    // includes rights, rook placement, path clearance, and attacked squares.
+    auto const file_delta = coord::file(source_index) - coord::file(target_index);
+    if (moving_piece == piece::king &&
+        (file_delta == 2 || file_delta == -2)) {
+        if (promotion != piece::none) {
+            return std::nullopt;
+        }
+        for (auto const& candidate : legal_moves(b)) {
+            if (candidate.source_square == source &&
+                candidate.target_square == target && candidate.promotion == 0) {
+                return candidate;
+            }
+        }
+        return std::nullopt;
+    }
+
+    auto const promotion_code =
+        promotion == piece::none ? u8 {0} : static_cast<u8>(promotion);
+    auto candidates = san::detail::enumerate_candidates(
+        b, moving_piece, target_index, promotion_code,
+        coord::file(source_index), coord::rank(source_index));
+    for (auto const& candidate : candidates) {
+        if (candidate.source_square == source &&
+            candidate.target_square == target &&
+            san::detail::is_move_legal(b, candidate, moving_piece)) {
+            return candidate;
+        }
+    }
+    return std::nullopt;
+}
+
+auto find_legal_move(board const& b, square source, square target,
+                     piece promotion) -> std::optional<move>
+{
+    board copy = b;
+    return find_legal_move(copy, source, target, promotion);
+}
+
+} // namespace chesslib
+
+namespace chesslib::san {
+
 // ---- public API ----
 
 auto to_string(board& b, move m) -> std::string {

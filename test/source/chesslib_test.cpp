@@ -1144,6 +1144,128 @@ TEST_CASE("uci", "[library]")
     }
 }
 
+TEST_CASE("coordinate lookup returns fully flagged legal moves", "[library][moves]")
+{
+    SECTION("ordinary move and wrong side")
+    {
+        board b;
+        auto const found = find_legal_move(b, square::e2, square::e4);
+        REQUIRE(found.has_value());
+        auto const resolved = found.value_or(chesslib::move {});
+        CHECK(resolved.double_pawn == 1);
+        CHECK(resolved.capture == 0);
+        CHECK_FALSE(find_legal_move(b, square::e7, square::e5));
+        CHECK_FALSE(find_legal_move(b, static_cast<square>(8), square::e4));
+        CHECK_FALSE(find_legal_move(b, square::e2, square::e4, piece::king));
+    }
+
+    SECTION("castling")
+    {
+        board b {"r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1"};
+        auto const found = find_legal_move(b, square::e1, square::g1);
+        REQUIRE(found.has_value());
+        CHECK(found.value_or(chesslib::move {}).castling == 1);
+        CHECK_FALSE(find_legal_move(
+            b, square::e1, square::g1, piece::queen));
+    }
+
+    SECTION("en passant and pinned en passant")
+    {
+        board legal {
+            "rnbqkbnr/ppp1pppp/8/3pP3/8/8/PPPP1PPP/RNBQKBNR w KQkq d6 0 1"};
+        auto const found = find_legal_move(legal, square::e5, square::d6);
+        REQUIRE(found.has_value());
+        auto const resolved = found.value_or(chesslib::move {});
+        CHECK(resolved.enpassant == 1);
+        CHECK(resolved.capture == 1);
+
+        board pinned {"4k3/8/8/r4pPK/8/8/8/8 w - f6 0 1"};
+        CHECK_FALSE(find_legal_move(pinned, square::g5, square::f6));
+    }
+
+    SECTION("promotions and pins")
+    {
+        board promotion {"1r6/P6k/8/8/8/8/8/4K3 w - - 0 1"};
+        auto const found =
+            find_legal_move(promotion, square::a7, square::b8, piece::knight);
+        REQUIRE(found.has_value());
+        auto const resolved = found.value_or(chesslib::move {});
+        CHECK(resolved.promotion == static_cast<u8>(piece::knight));
+        CHECK(resolved.capture == 1);
+        CHECK_FALSE(find_legal_move(promotion, square::a7, square::a8));
+
+        board pinned {"4r1k1/8/8/8/8/8/4R3/4K3 w - - 0 1"};
+        CHECK_FALSE(find_legal_move(pinned, square::e2, square::f2));
+        REQUIRE(find_legal_move(pinned, square::e2, square::e8));
+    }
+
+    SECTION("both overloads preserve board state and hash")
+    {
+        for (auto const* fen : {
+                 "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1",
+                 "rnbqkbnr/ppp1pppp/8/3pP3/8/8/PPPP1PPP/RNBQKBNR w KQkq d6 0 1",
+                 "1r6/P6k/8/8/8/8/8/4K3 w - - 0 1",
+                 "4r1k1/8/8/8/8/8/4R3/4K3 w - - 0 1",
+             }) {
+            board b {fen};
+            auto const before = b;
+            auto const before_hash = b.hash();
+            auto const moves = legal_moves(b);
+            REQUIRE_FALSE(moves.empty());
+            auto const expected = moves.front();
+            auto const promotion = expected.promotion == 0
+                ? piece::none
+                : static_cast<piece>(expected.promotion);
+            REQUIRE(find_legal_move(
+                b, static_cast<square>(expected.source_square),
+                static_cast<square>(expected.target_square), promotion));
+            CHECK(b == before);
+            CHECK(b.hash() == before_hash);
+            CHECK(b.hash() == zobrist::hasher::recompute(b));
+
+            CHECK_FALSE(find_legal_move(
+                b, static_cast<square>(8), square::a8));
+            CHECK(b == before);
+            CHECK(b.hash() == before_hash);
+            CHECK(b.hash() == zobrist::hasher::recompute(b));
+        }
+    }
+
+    SECTION("const board is unchanged")
+    {
+        board const b;
+        auto const initial = b.export_fen();
+        REQUIRE(find_legal_move(b, square::g1, square::f3));
+        CHECK(b.export_fen() == initial);
+    }
+
+    SECTION("matches every full-generator move")
+    {
+        for (auto const* fen : {
+                 "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1",
+                 "rnbqkbnr/ppp1pppp/8/3pP3/8/8/PPPP1PPP/RNBQKBNR w KQkq d6 0 1",
+                 "1r6/P6k/8/8/8/8/8/4K3 w - - 0 1",
+             }) {
+            board b {fen};
+            for (auto const& expected : legal_moves(b)) {
+                auto const promotion = expected.promotion == 0
+                    ? piece::none
+                    : static_cast<piece>(expected.promotion);
+                auto const found = find_legal_move(
+                    b, static_cast<square>(expected.source_square),
+                    static_cast<square>(expected.target_square), promotion);
+                REQUIRE(found.has_value());
+                auto const resolved = found.value_or(chesslib::move {});
+                CHECK(resolved.capture == expected.capture);
+                CHECK(resolved.double_pawn == expected.double_pawn);
+                CHECK(resolved.enpassant == expected.enpassant);
+                CHECK(resolved.castling == expected.castling);
+                CHECK(resolved.promotion == expected.promotion);
+            }
+        }
+    }
+}
+
 TEST_CASE("SAN rejects non-pawn promotions without changing the board",
           "[library][san]")
 {
