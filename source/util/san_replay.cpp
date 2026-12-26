@@ -18,9 +18,14 @@ using namespace encoding;
 namespace
 {
 
+constexpr auto ascii_upper_r(char c) -> char
+{
+    return (c >= 'a' && c <= 'z') ? static_cast<char>(c - 'a' + 'A') : c;
+}
+
 constexpr auto char_to_piece_r(char c) -> piece
 {
-    switch (std::toupper(static_cast<unsigned char>(c))) {
+    switch (ascii_upper_r(c)) {
         case 'N':
             return piece::knight;
         case 'B':
@@ -35,6 +40,11 @@ constexpr auto char_to_piece_r(char c) -> piece
             return piece::none;
     }
 }
+
+static_assert(char_to_piece_r('N') == piece::knight && char_to_piece_r('n') == piece::knight);
+static_assert(char_to_piece_r('K') == piece::king && char_to_piece_r('k') == piece::king);
+static_assert(char_to_piece_r('P') == piece::none && char_to_piece_r('x') == piece::none);
+static_assert(char_to_piece_r(static_cast<char>(0xE9)) == piece::none);
 
 constexpr auto is_promo_letter_r(char c) -> bool
 {

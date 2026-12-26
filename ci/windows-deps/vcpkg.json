@@ -1,0 +1,15 @@
+{
+  "name": "chesslib-windows-ci-deps",
+  "version-string": "0",
+  "description": "Exact dependency versions for the Windows installed-consumer CI job; kept out of the repository root. Every version>= equals the version in the builtin-baseline, so the shallow vcpkg checkout used by CI suffices. All meet or exceed the minimums in the root vcpkg.json (cxxopts 3.1.1, fmt 10.2.1#2, libassert 2.1.1, unordered-dense 4.4.0).",
+  "builtin-baseline": "c3867e714dd3a51c272826eea77267876517ed99",
+  "dependencies": [
+    { "name": "cxxopts", "version>=": "3.3.1#1" },
+    { "name": "fmt", "version>=": "12.1.0" },
+    { "name": "libassert", "version>=": "2.2.1" },
+    { "name": "magic-enum", "version>=": "0.9.7#1" },
+    { "name": "mdspan", "version>=": "0.6.0" },
+    { "name": "tl-expected", "version>=": "1.3.1" },
+    { "name": "unordered-dense", "version>=": "4.8.1" }
+  ]
+}

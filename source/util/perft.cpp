@@ -62,13 +62,13 @@ inline auto perft_debug(board& b, int depth, bool print_root) -> perft_result {
 }
 
 inline auto perft(board& b, int depth, bool print_root) -> u64 {
-    auto count{0UL};
+    u64 count{0};
     for (auto&& m : generate_moves(b)) {
         auto const side = b.side();
         move_maker mm{b, m};
         mm.make();
         if (!b.is_king_in_check(side)) {
-            auto const c = (depth == 1) ? 1UL : perft(b, depth - 1, /*print_root=*/false);
+            u64 const c = (depth == 1) ? u64{1} : perft(b, depth - 1, /*print_root=*/false);
             if (print_root) {
                 fmt::print("{}: {}\n", move_string(m), c);
             }

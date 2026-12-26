@@ -4,7 +4,7 @@ include(cmake/prelude.cmake)
 
 project(
     chesslib
-    VERSION 0.1.0
+    VERSION 0.2.0
     DESCRIPTION "Chess library for teaching"
     HOMEPAGE_URL "https://example.com/"
     LANGUAGES CXX
@@ -45,7 +45,9 @@ set_target_properties(
     CXX_VISIBILITY_PRESET hidden
     VISIBILITY_INLINES_HIDDEN YES
     VERSION "${PROJECT_VERSION}"
-    SOVERSION "${PROJECT_VERSION_MAJOR}"
+    # Before 1.0 the minor version is the ABI/API compatibility boundary (see
+    # COMPATIBILITY in cmake/install-rules.cmake), so it is part of the soname.
+    SOVERSION "${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}"
     EXPORT_NAME chesslib
     OUTPUT_NAME chesslib
 )
@@ -69,13 +71,11 @@ find_package(fmt CONFIG REQUIRED)
 find_package(libassert CONFIG REQUIRED)
 find_package(magic_enum CONFIG REQUIRED)
 find_package(mdspan CONFIG REQUIRED)
-find_package(small_vector CONFIG REQUIRED)
 find_package(tl-expected CONFIG REQUIRED)
 find_package(unordered_dense CONFIG REQUIRED)
 
 target_link_libraries(chesslib_chesslib
     PUBLIC
-    gch::small_vector
     magic_enum::magic_enum
     tl::expected
     unordered_dense::unordered_dense
@@ -85,7 +85,7 @@ target_link_libraries(chesslib_chesslib
     std::mdspan
 )
 
-target_link_libraries(perft PUBLIC chesslib::chesslib cxxopts::cxxopts)
+target_link_libraries(perft PUBLIC chesslib::chesslib cxxopts::cxxopts fmt::fmt)
 
 # ---- Install rules ----
 

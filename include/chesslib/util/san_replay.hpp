@@ -3,6 +3,7 @@
 
 #include <string_view>
 #include <tl/expected.hpp>
+#include "chesslib/chesslib_export.hpp"
 #include "chesslib/core/types.hpp"
 #include "chesslib/util/san.hpp"
 
@@ -11,7 +12,7 @@ class board;
 
 namespace san {
 
-class replayer {
+class CHESSLIB_EXPORT replayer {
 public:
     explicit replayer(board& b);
 

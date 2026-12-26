@@ -51,9 +51,6 @@
               cxxopts
               gdb
               gcc14
-              perf
-              valgrind
-              hotspot
               hyperfine
 
               # deps
@@ -61,7 +58,6 @@
               cpptrace
               cxxopts
               fmt
-              gch-small-vector
               libassert
               libdwarf
               magic-enum
@@ -71,6 +67,16 @@
               tl-expected
               unordered_dense
               zstd
+            ]
+            # nixpkgs marks valgrind broken on some platforms (currently Darwin);
+            # include it wherever it is supported.
+            ++ pkgs.lib.optional (
+              pkgs.lib.meta.availableOn stdenv.hostPlatform pkgs.valgrind && !pkgs.valgrind.meta.broken
+            ) pkgs.valgrind
+            # Profilers that nixpkgs only provides on Linux.
+            ++ pkgs.lib.optionals stdenv.hostPlatform.isLinux [
+              perf
+              hotspot
             ];
           };
 
@@ -84,11 +90,13 @@
 
             buildInputs = with pkgs; [
               cxxopts
+              cpptrace
+              libdwarf
+              zstd
             ];
 
             propagatedBuildInputs = with pkgs; [
               fmt
-              gch-small-vector
               libassert
               magic-enum
               mdspan

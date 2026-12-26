@@ -4,6 +4,7 @@
 #include <array>
 #include <utility>
 
+#include "chesslib/chesslib_export.hpp"
 #include "chesslib/core/zobrist.hpp"
 #include "chesslib/util/fen.hpp"
 #include "encoding.hpp"
@@ -225,7 +226,7 @@ class board
     // with White to move, rank 6 with a black pawn on rank 5 of the same file;
     // with Black to move, rank 3 with a white pawn on rank 4 of the same file.
     // Such a target is valid even if no pawn can capture it; only a legal capture affects position identity.
-    auto has_legal_enpassant() const -> bool;
+    CHESSLIB_EXPORT auto has_legal_enpassant() const -> bool;
     auto castling() const -> castling_rights { return state_.castling; }
 
     auto white_to_move() const -> bool
@@ -270,10 +271,10 @@ class board
     auto set_hash(u64 h) -> void { hash_ = h; }
 
     // printing functions
-    auto print(std::string indent = "") const -> void;
+    CHESSLIB_EXPORT auto print(std::string indent = "") const -> void;
 
     // debugging functions
-    static auto diff(board const& a, board const& b) -> void;
+    CHESSLIB_EXPORT static auto diff(board const& a, board const& b) -> void;
 
   private:
     std::array<piece, encoding::length> pieces_ {encoding::default_pieces()};
@@ -288,7 +289,7 @@ class board
 };  // board
 
 // Position identity for repetition: ignore move counters and uncapturable EP targets.
-auto same_position(board const& a, board const& b) -> bool;
+CHESSLIB_EXPORT auto same_position(board const& a, board const& b) -> bool;
 
 struct move_maker
 {
@@ -299,9 +300,9 @@ struct move_maker
     {
     }
 
-    auto make() -> void;
-    auto undo() -> void;
-    auto check() -> bool;
+    CHESSLIB_EXPORT auto make() -> void;
+    CHESSLIB_EXPORT auto undo() -> void;
+    CHESSLIB_EXPORT auto check() -> bool;
     auto captured() const -> piece { return std::get<1>(capture_info_); }
 
   private:

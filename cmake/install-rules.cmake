@@ -34,9 +34,13 @@ install(
     DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
 )
 
+# Before 1.0 any minor release may change the public ABI/API (0.2.0 replaced the
+# gch::small_vector-based move_list with chesslib::static_vector), so only the
+# same <major>.<minor> series is compatible. After 1.0 switch this back to
+# SameMajorVersion and SOVERSION back to the major version alone.
 write_basic_package_version_file(
     "${package}ConfigVersion.cmake"
-    COMPATIBILITY SameMajorVersion
+    COMPATIBILITY SameMinorVersion
 )
 
 # Allow package maintainers to freely override the path for the configs

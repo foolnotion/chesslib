@@ -1,8 +1,11 @@
 #ifndef CHESSLIB_BOARD_MOVE_GENERATOR_HPP
 #define CHESSLIB_BOARD_MOVE_GENERATOR_HPP
 
+#include <algorithm>
 #include <array>
+#include <optional>
 #include "chesslib/board/board.hpp"
+#include "chesslib/chesslib_export.hpp"
 #include "chesslib/core/scope_exit.hpp"
 
 namespace chesslib {
@@ -241,6 +244,16 @@ inline auto legal_moves(board const& b) -> move_list {
     board tmp = b;
     return legal_moves(tmp);
 }
+
+// Finds the fully flagged legal move for an exact coordinate tuple. Pass
+// piece::none for ordinary moves; a move to the last rank requires knight,
+// bishop, rook, or queen. Returns no value for invalid squares or promotion,
+// an empty/wrong-side source, or an illegal move. Neither overload changes the
+// observable board state.
+CHESSLIB_EXPORT auto find_legal_move(board& b, square source, square target,
+                                     piece promotion = piece::none) -> std::optional<move>;
+CHESSLIB_EXPORT auto find_legal_move(board const& b, square source, square target,
+                                     piece promotion = piece::none) -> std::optional<move>;
 
 // True when the side to move has no legal moves and their king is in check.
 inline auto is_checkmate(board& b) -> bool {

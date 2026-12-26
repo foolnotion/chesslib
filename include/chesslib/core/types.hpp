@@ -4,11 +4,12 @@
 #include <array>
 #include <cctype>
 #include <cstdint>
-#include <gch/small_vector.hpp>
 #include <magic_enum/magic_enum.hpp>
 #include <magic_enum/magic_enum_utility.hpp>
 #include <magic_enum/magic_enum_flags.hpp>
 #include <ankerl/unordered_dense.h>
+
+#include "chesslib/core/static_vector.hpp"
 
 namespace chesslib {
 // signed types
@@ -37,9 +38,14 @@ struct move {
     u8 castling      : 1;
 };
 
-// a stack-allocated vector to hold the move list
-static constexpr auto move_list_capacity{256};
-using move_list = gch::small_vector<move, move_list_capacity>;
+// A fixed-capacity vector holding the moves of one position, with inline
+// element storage (no heap allocation for the moves). 256 exceeds the 218 legal
+// moves of any reachable position; a position that needs more entries (only
+// possible for illegal, hand-written FENs) makes move generation throw
+// std::length_error (reporting which may allocate) instead of growing or
+// truncating.
+static constexpr std::size_t move_list_capacity{256};
+using move_list = static_vector<move, move_list_capacity>;
 
 // pieces
 enum class piece : u8 {

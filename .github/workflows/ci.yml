@@ -7,8 +7,21 @@ on:
 
 jobs:
   test:
-    name: Build and test
-    runs-on: ubuntu-latest
+    name: Build and test (${{ matrix.os }}, ${{ matrix.linkage }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            linkage: static
+            shared: "OFF"
+          - os: ubuntu-latest
+            linkage: shared
+            shared: "ON"
+          - os: macos-latest
+            linkage: shared
+            shared: "ON"
     steps:
       - uses: actions/checkout@v4
 
@@ -17,28 +30,106 @@ jobs:
           nix_path: nixpkgs=channel:nixos-unstable
 
       - name: Configure
-        run: nix develop --command cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -Dchesslib_DEVELOPER_MODE=ON
+        run: >-
+          nix develop --command cmake -S . -B build/${{ matrix.linkage }}
+          -DCMAKE_BUILD_TYPE=Release -Dchesslib_DEVELOPER_MODE=ON
+          -DBUILD_SHARED_LIBS=${{ matrix.shared }}
 
       - name: Build
-        run: nix develop --command cmake --build build
+        run: nix develop --command cmake --build build/${{ matrix.linkage }}
 
       - name: Test
-        run: nix develop --command ctest --test-dir build --output-on-failure
+        run: nix develop --command ctest --test-dir build/${{ matrix.linkage }} --output-on-failure
 
       - name: Install
-        run: nix develop --command cmake --install build --prefix "$RUNNER_TEMP/chesslib-install"
+        run: >-
+          nix develop --command cmake --install build/${{ matrix.linkage }}
+          --prefix "$RUNNER_TEMP/chesslib-install-${{ matrix.linkage }}"
+
+      - name: Verify package version compatibility policy
+        run: >-
+          nix develop --command cmake
+          -DINSTALL_PREFIX="$RUNNER_TEMP/chesslib-install-${{ matrix.linkage }}"
+          -P test/package-install/check_version_compat.cmake
 
       - name: Verify installed package
         run: >-
-          nix develop --command cmake -S test/package-install -B build/package-install
+          nix develop --command cmake -S test/package-install
+          -B build/package-install-${{ matrix.linkage }}
           -DCMAKE_BUILD_TYPE=Release
-          -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/chesslib-install"
+          -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/chesslib-install-${{ matrix.linkage }}"
 
       - name: Build installed-package consumer
-        run: nix develop --command cmake --build build/package-install
+        run: nix develop --command cmake --build build/package-install-${{ matrix.linkage }}
 
       - name: Run installed-package consumer
-        run: ./build/package-install/chesslib_package_smoke
+        run: ./build/package-install-${{ matrix.linkage }}/chesslib_package_smoke
+
+  installed-consumer-windows:
+    name: Installed shared consumer (windows-latest)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      # The runner context is not available in job-level env.
+      - name: Set paths
+        run: |
+          "INSTALL_PREFIX=$env:RUNNER_TEMP\chesslib-install-shared" >> $env:GITHUB_ENV
+
+      # Dependencies are fully pinned so the job does not drift with the runner
+      # image:
+      #  - vcpkg is a fresh checkout of the commit named by `builtin-baseline`
+      #    in ci/windows-deps/vcpkg.json (the runner's moving vcpkg is unused).
+      #  - ci/windows-deps/vcpkg.json is installed in manifest mode via an
+      #    explicit manifest root, from the runner temp dir. The repo-root
+      #    vcpkg.json is incompatible with this job and is never read by vcpkg.
+      - name: Install dependencies
+        working-directory: ${{ runner.temp }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $vcpkgRoot = Join-Path $env:RUNNER_TEMP 'vcpkg'
+          $manifestRoot = Join-Path $env:GITHUB_WORKSPACE 'ci\windows-deps'
+          $installRoot = Join-Path $env:RUNNER_TEMP 'chesslib-vcpkg-installed'
+          $baseline = (Get-Content -Raw (Join-Path $manifestRoot 'vcpkg.json') | ConvertFrom-Json).'builtin-baseline'
+          if ($baseline -notmatch '^[0-9a-f]{40}$') { throw "builtin-baseline is not a full commit hash: $baseline" }
+
+          git init $vcpkgRoot
+          git -C $vcpkgRoot fetch --depth 1 https://github.com/microsoft/vcpkg.git $baseline
+          git -C $vcpkgRoot checkout --detach FETCH_HEAD
+          if ((git -C $vcpkgRoot rev-parse HEAD) -ne $baseline) { throw 'vcpkg checkout does not match builtin-baseline' }
+          & "$vcpkgRoot\bootstrap-vcpkg.bat" -disableMetrics
+          & "$vcpkgRoot\vcpkg.exe" install "--vcpkg-root=$vcpkgRoot" --triplet x64-windows "--x-manifest-root=$manifestRoot" "--x-install-root=$installRoot" --disable-metrics
+          "VCPKG_PREFIX=$installRoot\x64-windows" >> $env:GITHUB_ENV
+
+      - name: Configure
+        run: cmake -S . -B build/shared -DBUILD_SHARED_LIBS=ON "-DCMAKE_PREFIX_PATH=$env:VCPKG_PREFIX"
+
+      - name: Build
+        run: cmake --build build/shared --config Release
+
+      - name: Install
+        run: cmake --install build/shared --config Release --prefix "$env:INSTALL_PREFIX"
+
+      - name: Verify package version compatibility policy
+        run: cmake "-DINSTALL_PREFIX=$env:INSTALL_PREFIX" -P test/package-install/check_version_compat.cmake
+
+      - name: Verify installed package
+        run: cmake -S test/package-install -B build/package-install-shared "-DCMAKE_PREFIX_PATH=$env:INSTALL_PREFIX;$env:VCPKG_PREFIX"
+
+      - name: Build installed-package consumer
+        run: cmake --build build/package-install-shared --config Release
+
+      # Windows has no rpath: the consumer finds chesslib.dll (and the vcpkg
+      # DLLs it links against) only through PATH.
+      - name: Run installed-package consumer
+        run: |
+          $env:PATH = "$env:INSTALL_PREFIX\bin;$env:VCPKG_PREFIX\bin;$env:PATH"
+          .\build\package-install-shared\Release\chesslib_package_smoke.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   clang-tidy:
     name: clang-tidy
