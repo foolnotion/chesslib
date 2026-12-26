@@ -4,10 +4,18 @@
 
 #include <libassert/assert.hpp>
 
+// Kokkos mdspan newer than 0.6.0 installs <mdspan/mdspan.hpp> and can place
+// mdspan in namespace std. The 0.6.0 release (the vcpkg port) only installs
+// <experimental/mdspan>, which defines std::experimental::mdspan.
+#if __has_include(<mdspan/mdspan.hpp>)
 #define MDSPAN_IMPL_STANDARD_NAMESPACE std
 #define MDSPAN_IMPL_PROPOSED_NAMESPACE experimental
 #include <mdspan/mdspan.hpp>
-#include <mdspan/mdarray.hpp>
+namespace mdspan_ns = std;
+#else
+#include <experimental/mdspan>
+namespace mdspan_ns = std::experimental;
+#endif
 
 #include "chesslib/core/zobrist.hpp"
 #include "chesslib/board/board.hpp"
@@ -220,9 +228,9 @@ static constexpr std::array<uint64_t, (n_sides * n_pieces * n_squares) + n_castl
     15609865016255396UL, 16337204279934565588UL, 480749001985200242UL, 15721849583788839831UL, 11617169814621313155UL, 8164234375286669961UL, 17423802809486141329UL, 6967941410364313604UL
 };
 
-static constexpr std::mdspan<uint64_t const, std::extents<int, n_sides, n_pieces, n_squares>> ptable{table.data()};
-static constexpr std::mdspan<uint64_t const, std::extents<int, n_castling>>                   ctable{table.data()+ptable.size()};
-static constexpr std::mdspan<uint64_t const, std::extents<int, n_enpassant>>                  etable{table.data()+ptable.size()+ctable.size()};
+static constexpr mdspan_ns::mdspan<uint64_t const, mdspan_ns::extents<int, n_sides, n_pieces, n_squares>> ptable{table.data()};
+static constexpr mdspan_ns::mdspan<uint64_t const, mdspan_ns::extents<int, n_castling>>                   ctable{table.data()+ptable.size()};
+static constexpr mdspan_ns::mdspan<uint64_t const, mdspan_ns::extents<int, n_enpassant>>                  etable{table.data()+ptable.size()+ctable.size()};
 static constexpr auto                                                                          side{11001561807031406013UL};
 
 auto hasher::operator()(chesslib::board const& b) const -> uint64_t {

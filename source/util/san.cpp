@@ -21,8 +21,12 @@ constexpr auto piece_letter(piece p) -> char {
     return letters[static_cast<int>(p)];
 }
 
+constexpr auto ascii_upper(char c) -> char {
+    return (c >= 'a' && c <= 'z') ? static_cast<char>(c - 'a' + 'A') : c;
+}
+
 constexpr auto char_to_piece(char c) -> piece {
-    switch (std::toupper(static_cast<unsigned char>(c))) {
+    switch (ascii_upper(c)) {
         case 'N': return piece::knight;
         case 'B': return piece::bishop;
         case 'R': return piece::rook;
@@ -31,6 +35,11 @@ constexpr auto char_to_piece(char c) -> piece {
         default:  return piece::none;
     }
 }
+
+static_assert(char_to_piece('N') == piece::knight && char_to_piece('n') == piece::knight);
+static_assert(char_to_piece('K') == piece::king && char_to_piece('k') == piece::king);
+static_assert(char_to_piece('P') == piece::none && char_to_piece('x') == piece::none);
+static_assert(char_to_piece(static_cast<char>(0xE9)) == piece::none);
 
 constexpr auto is_promo_letter(char c) -> bool {
     return c == 'Q' || c == 'R' || c == 'B' || c == 'N';
