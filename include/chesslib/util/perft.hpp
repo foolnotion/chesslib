@@ -2,6 +2,7 @@
 #define CHESSLIB_PERFT_HPP
 
 #include <chesslib/chesslib.hpp>
+#include <chesslib/chesslib_export.hpp>
 
 namespace chesslib {
 
@@ -37,8 +38,8 @@ struct perft_result {
     }
 };
 
-auto perft(std::string_view fen, int depth) -> uint64_t;
-auto perft_debug(std::string_view fen, int depth) -> perft_result;
+CHESSLIB_EXPORT auto perft(std::string_view fen, int depth) -> uint64_t;
+CHESSLIB_EXPORT auto perft_debug(std::string_view fen, int depth) -> perft_result;
 
 } // namespace chesslib
 

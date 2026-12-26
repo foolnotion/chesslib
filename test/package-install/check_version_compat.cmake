@@ -1,0 +1,52 @@
+# Checks the installed chesslibConfigVersion.cmake against the pre-1.0
+# compatibility policy: only the same <major>.<minor> series is compatible
+# (every 0.x release may change the public ABI).
+#
+# Usage: cmake -DINSTALL_PREFIX=<chesslib install prefix>
+#              -P check_version_compat.cmake
+if(NOT INSTALL_PREFIX)
+  message(FATAL_ERROR "INSTALL_PREFIX must name the chesslib install prefix")
+endif()
+file(GLOB_RECURSE CONFIG_VERSION_FILE "${INSTALL_PREFIX}/chesslibConfigVersion.cmake")
+list(LENGTH CONFIG_VERSION_FILE version_file_count)
+if(NOT version_file_count EQUAL 1)
+  message(FATAL_ERROR "expected exactly one chesslibConfigVersion.cmake below ${INSTALL_PREFIX}, found: ${CONFIG_VERSION_FILE}")
+endif()
+
+function(check_request requested expect_compatible)
+  set(PACKAGE_FIND_NAME chesslib)
+  set(PACKAGE_FIND_VERSION "${requested}")
+  set(PACKAGE_FIND_VERSION_COMPLETE "${requested}")
+  set(PACKAGE_FIND_VERSION_MAJOR "")
+  set(PACKAGE_FIND_VERSION_MINOR "")
+  set(PACKAGE_FIND_VERSION_PATCH "")
+  set(PACKAGE_FIND_VERSION_RANGE "")
+  if("${requested}" MATCHES "^([0-9]+)(\\.([0-9]+))?(\\.([0-9]+))?")
+    set(PACKAGE_FIND_VERSION_MAJOR "${CMAKE_MATCH_1}")
+    set(PACKAGE_FIND_VERSION_MINOR "${CMAKE_MATCH_3}")
+    set(PACKAGE_FIND_VERSION_PATCH "${CMAKE_MATCH_5}")
+  endif()
+  include("${CONFIG_VERSION_FILE}")
+  if(PACKAGE_VERSION_COMPATIBLE AND NOT expect_compatible)
+    message(FATAL_ERROR "chesslib ${PACKAGE_VERSION} must NOT satisfy find_package(chesslib ${requested})")
+  elseif(NOT PACKAGE_VERSION_COMPATIBLE AND expect_compatible)
+    message(FATAL_ERROR "chesslib ${PACKAGE_VERSION} must satisfy find_package(chesslib ${requested})")
+  endif()
+  message(STATUS "chesslib ${PACKAGE_VERSION}: find_package(chesslib ${requested}) -> compatible=${PACKAGE_VERSION_COMPATIBLE} (expected ${expect_compatible})")
+endfunction()
+
+include("${CONFIG_VERSION_FILE}")
+if(NOT PACKAGE_VERSION MATCHES "^0\\.([0-9]+)\\.")
+  message(FATAL_ERROR "this check covers pre-1.0 versions; installed version is ${PACKAGE_VERSION}")
+endif()
+set(minor "${CMAKE_MATCH_1}")
+math(EXPR previous "${minor} - 1")
+math(EXPR next "${minor} + 1")
+
+check_request("0.${minor}" TRUE)
+check_request("0.${minor}.0" TRUE)
+check_request("${PACKAGE_VERSION}" TRUE)
+check_request("0.${previous}" FALSE)   # earlier ABI series (e.g. 0.1: gch::small_vector move_list)
+check_request("0.${previous}.0" FALSE)
+check_request("0.${next}" FALSE)
+check_request("1.0" FALSE)

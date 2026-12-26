@@ -1,5 +1,8 @@
 #include <deque>
 #include <fstream>
+#include <ranges>
+#include <stdexcept>
+#include <type_traits>
 
 #include <ankerl/unordered_dense.h>
 #include <catch2/catch_test_macros.hpp>
@@ -7,6 +10,7 @@
 #include <chesslib/chesslib.hpp>
 #include <chesslib/core/types.hpp>
 #include <chesslib/core/zobrist.hpp>
+#include <chesslib/util/perft.hpp>
 #include <chesslib/util/san_replay.hpp>
 #include <fmt/color.h>
 #include <fmt/core.h>
@@ -390,13 +394,15 @@ TEST_CASE("rampart", "[library]")
         gen.moves(moves);
 
         auto tmp = b;
-        auto move_invalid = [&](auto const& m)
-        { return move_maker {b, m}.check(); };
-        moves.erase(std::remove_if(moves.begin(), moves.end(), move_invalid),
-                    moves.end());
+        move_list legal;
+        for (auto const& m : moves) {
+            if (!move_maker {b, m}.check()) {
+                legal.push_back(m);
+            }
+        }
         ASSERT(tmp == b);
 
-        auto computed_moves = helpers::format_moves(b, moves);
+        auto computed_moves = helpers::format_moves(b, legal);
         std::ranges::sort(computed_moves);
         auto color = expected_moves == computed_moves ? fmt::color::green
                                                       : fmt::color::red;
@@ -1212,7 +1218,7 @@ TEST_CASE("coordinate lookup returns fully flagged legal moves", "[library][move
             auto const before_hash = b.hash();
             auto const moves = legal_moves(b);
             REQUIRE_FALSE(moves.empty());
-            auto const expected = moves.front();
+            auto const expected = moves[0];
             auto const promotion = expected.promotion == 0
                 ? piece::none
                 : static_cast<piece>(expected.promotion);
@@ -1795,6 +1801,76 @@ TEST_CASE("move codec", "[library]")
             roundtrip(m);
         }
     }
+}
+
+TEST_CASE("move_list is a fixed-capacity, inline-storage static_vector", "[library][move_list]")
+{
+    static_assert(std::is_same_v<move_list, static_vector<move, 256>>);
+    static_assert(move_list_capacity == 256);
+    static_assert(move_list::capacity() == 256);
+    static_assert(std::ranges::contiguous_range<move_list>);
+    // The list is stored inline in its owner.
+    static_assert(sizeof(move_list) < 256 * sizeof(move) + 2 * sizeof(void*));
+
+    board b;
+    auto const moves = legal_moves(b);
+    REQUIRE(moves.size() == 20);
+    CHECK(moves.capacity() == 256);
+    CHECK_FALSE(moves.empty());
+    CHECK(moves.end() - moves.begin() == 20);
+
+    // Copies are independent and compare element-wise with the original.
+    auto copy = moves;
+    REQUIRE(copy.size() == moves.size());
+    copy[0].capture = 1;
+    CHECK(moves[0].capture == 0);
+    for (std::size_t i = 1; i < moves.size(); ++i) {
+        CHECK(copy[i].source_square == moves[i].source_square);
+        CHECK(copy[i].target_square == moves[i].target_square);
+    }
+
+    // A list returned from legal_moves can be moved and reused.
+    auto moved = std::move(copy);
+    CHECK(moved.size() == 20);
+    CHECK(copy.empty());  // NOLINT(bugprone-use-after-move): documented moved-from state
+    moved.clear();
+    CHECK(moved.empty());
+    move_generator {b}.moves(moved);
+    CHECK(moved.size() == 20);
+}
+
+TEST_CASE("move_list holds the largest known legal move count", "[library][move_list]")
+{
+    // 218 legal moves: the maximum known for any reachable position.
+    board b {"R6R/3Q4/1Q4Q1/4Q3/2Q4Q/Q4Q2/pp1Q4/kBNN1KB1 w - - 0 1"};
+    auto const moves = legal_moves(b);
+    CHECK(moves.size() == 218);
+    CHECK(moves.size() <= moves.capacity());
+}
+
+TEST_CASE("move generation reports pseudo-legal overflow instead of growing or truncating",
+          "[library][move_list]")
+{
+    // An (unreachable) position with 265 pseudo-legal moves, more than the
+    // fixed move_list capacity of 256. Generation must fail deterministically
+    // and leave the board untouched.
+    constexpr auto fen = "QQQQQQNk/Q5RN/Q6Q/Q6Q/Q6Q/Q6Q/Q6Q/KQQQQQQQ w - - 0 1";
+    board b {fen};
+    auto const before = b;
+
+    move_list moves;
+    CHECK_THROWS_AS(move_generator {b}.moves(moves), std::length_error);
+    CHECK(moves.size() == move_list_capacity);  // filled to capacity, nothing beyond
+    CHECK(b == before);
+
+    CHECK_THROWS_AS(legal_moves(b), std::length_error);
+    CHECK(b == before);
+    CHECK_THROWS_AS(chesslib::perft(fen, 1), std::length_error);
+
+    // The failure does not poison later use of the board or the list.
+    CHECK(legal_moves(board {}).size() == 20);
+    move_generator {board {}}.moves(moves);
+    CHECK(moves.size() == 20);
 }
 
 }  // namespace chesslib::test

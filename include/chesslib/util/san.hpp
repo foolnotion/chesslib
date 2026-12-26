@@ -6,6 +6,7 @@
 
 #include <tl/expected.hpp>
 
+#include "chesslib/chesslib_export.hpp"
 #include "chesslib/core/types.hpp"
 
 namespace chesslib
@@ -26,15 +27,15 @@ enum class error : u8
 // The mutable overload is the real implementation (make/undo required
 // internally). The const overload copies the board and delegates — use only in
 // non-hot paths.
-auto to_string(board& b, move m) -> std::string;
-auto to_string(board const& b, move m) -> std::string;
+CHESSLIB_EXPORT auto to_string(board& b, move m) -> std::string;
+CHESSLIB_EXPORT auto to_string(board const& b, move m) -> std::string;
 
 // Parse a SAN string into a legal move on board b.
 // Returns an error if the string is malformed, no legal move matches, or the
 // match is ambiguous (which should not happen for a valid SAN string).
 // The mutable overload is the real implementation; const overload copies.
-auto from_string(board& b, std::string_view s) -> tl::expected<move, error>;
-auto from_string(board const& b, std::string_view s)
+CHESSLIB_EXPORT auto from_string(board& b, std::string_view s) -> tl::expected<move, error>;
+CHESSLIB_EXPORT auto from_string(board const& b, std::string_view s)
     -> tl::expected<move, error>;
 
 namespace detail

@@ -61,7 +61,6 @@
               cpptrace
               cxxopts
               fmt
-              gch-small-vector
               libassert
               libdwarf
               magic-enum
@@ -84,11 +83,13 @@
 
             buildInputs = with pkgs; [
               cxxopts
+              cpptrace
+              libdwarf
+              zstd
             ];
 
             propagatedBuildInputs = with pkgs; [
               fmt
-              gch-small-vector
               libassert
               magic-enum
               mdspan
