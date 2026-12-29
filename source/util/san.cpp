@@ -67,23 +67,20 @@ struct disambiguation_info {
     bool same_rank{false};
 };
 
-auto disambiguation_flags(board const& b, move current, piece p) -> disambiguation_info {
-    auto& mutable_board = const_cast<board&>(b);
-    move_list pseudo;
-    move_generator{mutable_board}.moves(pseudo);
-
+auto disambiguation_flags(board& b, move current, piece p) -> disambiguation_info {
     disambiguation_info info;
 
-    for (auto const& candidate : pseudo) {
-        if (candidate.source_square == current.source_square) { continue; }
-        if (candidate.target_square != current.target_square) { continue; }
-        if (b.piece_at(candidate.source_square) != p) { continue; }
+    auto const candidates = detail::enumerate_candidates(
+        b, p, static_cast<int>(current.target_square), 0, -1, -1);
 
-        if (!detail::is_move_legal(mutable_board, candidate, p)) { continue; }
+    for (auto const& candidate : candidates) {
+        if (candidate.source_square == current.source_square) { continue; }
+        if (!detail::is_move_legal(b, candidate, p)) { continue; }
 
         info.any_ambig = true;
         if (coord::file(candidate.source_square) == coord::file(current.source_square)) { info.same_file = true; }
         if (coord::rank(candidate.source_square) == coord::rank(current.source_square)) { info.same_rank = true; }
+        if (info.same_file && info.same_rank) { break; }
     }
 
     return info;

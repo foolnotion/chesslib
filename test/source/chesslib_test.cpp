@@ -1383,6 +1383,29 @@ TEST_CASE("SAN legal pawn promotion remains accepted", "[library][san]")
     REQUIRE(b.hash() == zobrist::hasher::recompute(b));
 }
 
+TEST_CASE("SAN disambiguation on a high-mobility board", "[library][san]")
+{
+    // This unreachable FEN has more than 256 pseudo-legal moves. Formatting
+    // must inspect only pieces that can reach e6, not generate every move.
+    board b {"QQQQQQnk/Q4Qpp/Q5QQ/Q6Q/Q6Q/Q6Q/Q6Q/QQQQKQQQ w - - 0 1"};
+    auto const original = b;
+    auto const original_hash = b.hash();
+    auto const m = find_legal_move(b, square::f7, square::e6);
+    REQUIRE(m.has_value());
+    REQUIRE(b == original);
+    REQUIRE(san::to_string(b, *m) == "Qfe6");
+    REQUIRE(b == original);
+    REQUIRE(b.hash() == original_hash);
+    REQUIRE(b.hash() == zobrist::hasher::recompute(b));
+
+    auto const parsed = san::from_string(b, "Qfe6");
+    REQUIRE(parsed.has_value());
+    REQUIRE(parsed->source_square == square::f7);
+    REQUIRE(parsed->target_square == square::e6);
+    REQUIRE(b == original);
+    REQUIRE(b.hash() == original_hash);
+}
+
 TEST_CASE("san", "[library]")
 {
     SECTION("to_string - quiet pawn push")
