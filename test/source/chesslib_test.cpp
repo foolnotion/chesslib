@@ -1854,6 +1854,138 @@ TEST_CASE("SAN canonical resolver", "[library][san][canonical]")
         REQUIRE(missing_suffix.error().matched.has_value());
         REQUIRE(b == saved);
         REQUIRE(b.hash() == saved_hash);
+
+        // to_string on mutable board also restores board and hash when reply generation throws.
+        auto const qg7 = find_legal_move(b, square::f7, square::g7);
+        REQUIRE(qg7.has_value());
+        REQUIRE_THROWS_AS(san::to_string(b, *qg7), std::length_error);
+        REQUIRE(b == saved);
+        REQUIRE(b.hash() == saved_hash);
+
+        // High-mobility overflow position (257 pseudo-legal Black replies after Ng8+) where
+        // the checked Black king on a1 has an immediate legal flight square (Ka1-b1). Must
+        // still throw std::length_error rather than short-circuiting before ruling out overflow.
+        board flight_overflow {"qqqqqq1K/q4qQP/q4Nqq/q6q/q6q/q6q/q6q/k1qqqqqq w - - 0 1"};
+        auto const flight_saved = flight_overflow;
+        auto const flight_hash = flight_overflow.hash();
+        REQUIRE_THROWS_AS(san::from_canonical_string(flight_overflow, "Ng8+"), std::length_error);
+        REQUIRE(flight_overflow == flight_saved);
+        REQUIRE(flight_overflow.hash() == flight_hash);
+    }
+
+    SECTION("a bound above capacity still allows checks when the full reply list fits")
+    {
+        board b {"qqqqqq1k/qqqq2pp/8/8/8/5Q2/5PPP/6K1 w - - 0 1"};
+        auto const checking_move = find_legal_move(b, square::f3, square::f8);
+        REQUIRE(checking_move.has_value());
+
+        auto reply = b;
+        move_maker {reply, *checking_move}.make();
+        REQUIRE(reply.is_king_in_check());
+
+        // The bound counts nine queens, two non-promoting pawns and one king;
+        // blockers make the actual reply list fit even though the bound is 261.
+        int queens = 0;
+        int pawns = 0;
+        for (int rank = 0; rank < 8; ++rank) {
+            for (int file = 0; file < 8; ++file) {
+                int const sq = 16 * rank + file;
+                if (reply.color_at(sq) == color::black) {
+                    queens += reply.piece_at(sq) == piece::queen;
+                    pawns += reply.piece_at(sq) == piece::pawn;
+                }
+            }
+        }
+        REQUIRE(queens == 9);
+        REQUIRE(pawns == 2);
+        REQUIRE(27 * queens + 4 * pawns + 10 > move_list_capacity);
+        move_list pseudo;
+        move_generator {reply}.moves(pseudo);
+        REQUIRE(pseudo.size() < move_list_capacity);
+        REQUIRE_FALSE(legal_moves(reply).empty());
+
+        auto const saved = b;
+        REQUIRE(san::to_string(b, *checking_move) == "Qxf8+");
+        REQUIRE(b == saved);
+        auto const parsed = san::from_canonical_string(b, "Qxf8+");
+        REQUIRE(parsed.has_value());
+        REQUIRE(parsed->source_square == checking_move->source_square);
+        REQUIRE(parsed->target_square == checking_move->target_square);
+        REQUIRE(b == saved);
+    }
+
+    SECTION("targeted legal-reply existence matches full generator across check and mate motifs")
+    {
+        struct san_case {
+            char const* fen;
+            char const* san;
+        };
+        constexpr san_case cases[] {
+            // Double check (Re6-e8 discovers Bb3): no king flight => mate even though Rd8 attacks e8
+            {"3r2k1/6pp/4R3/8/8/1B6/8/6K1 w - - 0 1", "Re8#"},
+            // Double check with king flight (Kg7) => check
+            {"3r2k1/7p/4R3/8/8/1B6/8/6K1 w - - 0 1", "Re8+"},
+            // Single check blocked ONLY by pawn double push (e7-e5)
+            {"8/4p3/6PP/7k/R3B2P/4B1K1/8/8 w - - 0 1", "Ra5+"},
+            // Same position without e7 pawn => mate
+            {"8/8/6PP/7k/R3B2P/4B1K1/8/8 w - - 0 1", "Ra5#"},
+            // En passant capture (cxd3 e.p.) of checking double-pushed pawn is the ONLY legal reply
+            {"8/8/R7/2k5/P1p1P3/P3P3/1K1P4/8 w - - 0 1", "d4+"},
+            // Same but c4 pawn is vertically pinned to c5 king by Rc1 => mate
+            {"8/8/R7/2k5/P1p1P3/P3P3/1K1P4/2R5 w - - 0 1", "d4#"},
+            // Pinned defender cannot capture single checker => mate
+            {"4r1k1/5ppp/8/8/8/8/5PPP/4R1K1 w - - 0 1", "Rxe8#"},
+            // Unpinned knight captures single checker => check
+            {"4r1k1/5ppp/6n1/8/8/8/5PPP/4R1K1 w - - 0 1", "Rxe8+"},
+            // Promotion-rank pawn captures checker (exf1=*) as only legal reply => check
+            {"5R1K/8/8/8/8/8/4p1pp/7k w - - 0 1", "Rf1+"},
+            // Promotion-rank pawn pushes (b1=*) to block checker as only legal reply => check
+            {"R6K/8/8/8/8/8/1p4pp/7k w - - 0 1", "Ra1+"},
+        };
+
+        for (auto const& [fen, san_str] : cases) {
+            CAPTURE(fen, san_str);
+            board b {fen};
+            auto const saved = b;
+            auto const saved_hash = b.hash();
+
+            auto const target_parsed = san::from_canonical_string(b, san_str);
+            REQUIRE(target_parsed.has_value());
+            REQUIRE(san::to_string(b, *target_parsed) == san_str);
+            REQUIRE(b == saved);
+            REQUIRE(b.hash() == saved_hash);
+
+            // Verify EVERY legal move in each position agrees between san::to_string,
+            // san::from_canonical_string, and full legal_moves() checkmate detection.
+            for (auto const& m : legal_moves(b)) {
+                auto const formatted = san::to_string(b, m);
+                REQUIRE(b == saved);
+                REQUIRE(b.hash() == saved_hash);
+
+                move_maker mm {b, m};
+                mm.make();
+                bool const expected_check = b.is_king_in_check();
+                bool const expected_mate = expected_check && legal_moves(b).empty();
+                mm.undo();
+
+                if (expected_mate) {
+                    REQUIRE(formatted.back() == '#');
+                } else if (expected_check) {
+                    REQUIRE(formatted.back() == '+');
+                } else {
+                    REQUIRE(formatted.back() != '+');
+                    REQUIRE(formatted.back() != '#');
+                }
+
+                auto const parsed = san::from_canonical_string(b, formatted);
+                REQUIRE(parsed.has_value());
+                REQUIRE(parsed->source_square == m.source_square);
+                REQUIRE(parsed->target_square == m.target_square);
+                REQUIRE(parsed->promotion == m.promotion);
+                REQUIRE(b == saved);
+                REQUIRE(b.hash() == saved_hash);
+            }
+        }
     }
 }
 
