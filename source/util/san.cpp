@@ -1,4 +1,6 @@
+#include <array>
 #include <cctype>
+#include <cstdlib>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -50,14 +52,258 @@ constexpr auto is_promo_letter(char c) -> bool {
 constexpr auto is_rank_digit(char c) -> bool { return c >= '1' && c <= '8'; }
 constexpr auto is_file_letter(char c) -> bool { return c >= 'a' && c <= 'h'; }
 
-auto has_any_legal_move(board const& b) -> bool {
-    auto& mutable_board = const_cast<board&>(b);
+auto has_any_legal_move_full(board& b) -> bool {
     move_list pseudo;
-    move_generator{mutable_board}.moves(pseudo);
+    move_generator{b}.moves(pseudo);
     for (auto const& candidate : pseudo) {
         auto const moving_piece = b.piece_at(candidate.source_square);
-        if (detail::is_move_legal(mutable_board, candidate, moving_piece)) {
+        if (detail::is_move_legal(b, candidate, moving_piece)) {
             return true;
+        }
+    }
+    return false;
+}
+
+// Sound per-piece upper bound on move_generator::moves() emissions for my_color:
+//   pawn:   at most 4 moves off promotion rank (2 pushes + 2 captures),
+//           at most 12 on promotion rank (4 push promos + 8 capture promos)
+//   knight: at most 8
+//   bishop: at most 13
+//   rook:   at most 14
+//   queen:  at most 27
+//   king:   at most 10 (8 adjacent + 2 castling; <= 8 when in check)
+//   none:   0
+auto pseudo_move_upper_bound(board const& b, color my_color, int& king_count) noexcept -> u32 {
+    static constexpr std::array<u8, 7> normal_max{4, 8, 13, 14, 27, 10, 0};
+    static constexpr std::array<u8, 7> promo_max{12, 8, 13, 14, 27, 10, 0};
+    int const promo_rank = my_color == color::white ? 6 : 1;
+    u32 bound = 0;
+    int kings = 0;
+    for (int rank = 0; rank < 8; ++rank) {
+        auto const& table = (rank == promo_rank) ? promo_max : normal_max;
+        int const base = rank << 4;
+        for (int file = 0; file < 8; ++file) {
+            int const sq = base + file;
+            bool const ours = (b.color_at(sq) == my_color);
+            auto const p = b.piece_at(sq);
+            bound += ours ? static_cast<u32>(table[static_cast<u8>(p)]) : 0U;
+            kings += static_cast<int>(ours && p == piece::king);
+        }
+    }
+    king_count = kings;
+    return bound;
+}
+
+auto is_non_king_evasion_legal(board& b, int src, int tgt, int king_sq,
+                               side_to_move enemy_side) noexcept -> bool {
+    auto const s = static_cast<square>(src);
+    auto const t = static_cast<square>(tgt);
+    auto const cap_piece = b.piece_at(t);
+    auto const cap_color = b.color_at(t);
+    b.move_piece(s, t);
+    // Promotion piece identity cannot affect enemy attacks on our king:
+    // any friendly piece on t blocks rays identically and removes any enemy on t.
+    bool const safe = !b.is_attacked(king_sq, enemy_side);
+    b.move_piece(t, s);
+    if (cap_piece != piece::none) {
+        b.place(t, cap_piece, cap_color);
+    }
+    return safe;
+}
+
+auto can_non_pawn_reach_evasion_square(board& b, int tgt, color my_color,
+                                       int king_sq, side_to_move enemy_side) noexcept -> bool {
+    for (auto o : board::knight_offsets) {
+        int const src = tgt + o;
+        if (coord::valid(src) && b.piece_at(src) == piece::knight && b.color_at(src) == my_color) {
+            if (is_non_king_evasion_legal(b, src, tgt, king_sq, enemy_side)) {
+                return true;
+            }
+        }
+    }
+    for (auto o : board::bishop_offsets) {
+        for (int src = tgt + o; coord::valid(src); src += o) {
+            auto const p = b.piece_at(src);
+            if (p == piece::none) { continue; }
+            if (b.color_at(src) == my_color && (p == piece::bishop || p == piece::queen)) {
+                if (is_non_king_evasion_legal(b, src, tgt, king_sq, enemy_side)) {
+                    return true;
+                }
+            }
+            break;
+        }
+    }
+    for (auto o : board::rook_offsets) {
+        for (int src = tgt + o; coord::valid(src); src += o) {
+            auto const p = b.piece_at(src);
+            if (p == piece::none) { continue; }
+            if (b.color_at(src) == my_color && (p == piece::rook || p == piece::queen)) {
+                if (is_non_king_evasion_legal(b, src, tgt, king_sq, enemy_side)) {
+                    return true;
+                }
+            }
+            break;
+        }
+    }
+    return false;
+}
+
+auto can_capture_checker(board& b, int checker_sq, bool white, color my_color,
+                         int king_sq, side_to_move enemy_side) noexcept -> bool {
+    int const cap_l = white ? -coord::nw : -coord::sw;
+    int const cap_r = white ? -coord::ne : -coord::se;
+    for (int const o : {cap_l, cap_r}) {
+        int const src = checker_sq + o;
+        if (coord::valid(src) && b.piece_at(src) == piece::pawn && b.color_at(src) == my_color) {
+            if (is_non_king_evasion_legal(b, src, checker_sq, king_sq, enemy_side)) {
+                return true;
+            }
+        }
+    }
+    return can_non_pawn_reach_evasion_square(b, checker_sq, my_color, king_sq, enemy_side);
+}
+
+auto can_block_check_square(board& b, int block_sq, bool white, color my_color,
+                            int king_sq, side_to_move enemy_side) noexcept -> bool {
+    int const push1 = white ? -coord::no : coord::no;
+    int const src1 = block_sq + push1;
+    if (coord::valid(src1)) {
+        auto const p1 = b.piece_at(src1);
+        if (p1 == piece::pawn && b.color_at(src1) == my_color) {
+            if (is_non_king_evasion_legal(b, src1, block_sq, king_sq, enemy_side)) {
+                return true;
+            }
+        } else if (p1 == piece::none) {
+            int const src2 = src1 + push1;
+            bool const on_start = white ? (src2 >= square::a2 && src2 <= square::h2)
+                                        : (src2 >= square::a7 && src2 <= square::h7);
+            if (on_start && coord::valid(src2) && b.piece_at(src2) == piece::pawn
+                && b.color_at(src2) == my_color) {
+                if (is_non_king_evasion_legal(b, src2, block_sq, king_sq, enemy_side)) {
+                    return true;
+                }
+            }
+        }
+    }
+    return can_non_pawn_reach_evasion_square(b, block_sq, my_color, king_sq, enemy_side);
+}
+
+// Precondition: side to move is in check (b.is_king_in_check() == true).
+// Preserves move_list's 256 pseudo-legal overflow semantics by ruling out overflow
+// via a sound per-piece upper bound before short-circuiting.
+auto has_any_legal_move(board const& b) -> bool {
+    auto& mutable_board = const_cast<board&>(b);
+    auto const white = b.white_to_move();
+    auto const my_color = white ? color::white : color::black;
+    auto const enemy_side = white ? side_to_move::black : side_to_move::white;
+    auto const enemy_color = white ? color::black : color::white;
+
+    int king_count = 0;
+    if (pseudo_move_upper_bound(b, my_color, king_count) > move_list_capacity
+        || king_count != 1) {
+        return has_any_legal_move_full(mutable_board);
+    }
+
+    auto const my_king = white ? b.state().white_king : b.state().black_king;
+    auto const enemy_king = white ? b.state().black_king : b.state().white_king;
+    int const king_sq = static_cast<int>(my_king);
+    int const enemy_king_sq = static_cast<int>(enemy_king);
+    if (!coord::valid(king_sq) || b.piece_at(king_sq) != piece::king
+        || b.color_at(king_sq) != my_color
+        || !coord::valid(enemy_king_sq) || b.piece_at(enemy_king_sq) != piece::king
+        || b.color_at(enemy_king_sq) != enemy_color) {
+        return has_any_legal_move_full(mutable_board);
+    }
+
+    int const ef = coord::file(enemy_king_sq);
+    int const er = coord::rank(enemy_king_sq);
+    if (std::abs(coord::file(king_sq) - ef) <= 1 && std::abs(coord::rank(king_sq) - er) <= 1) {
+        return has_any_legal_move_full(mutable_board);
+    }
+
+    // 1. King flight or king capture of an undefended attacker.
+    {
+        mutable_board.remove(my_king);
+        auto const restore_king = scope_exit{[&]() -> void {
+            mutable_board.place(my_king, piece::king, my_color);
+        }};
+        for (auto o : board::king_offsets) {
+            int const j = king_sq + o;
+            if (!coord::valid(j)) { continue; }
+            if (b.color_at(j) == my_color) { continue; }
+            if (std::abs(coord::file(j) - ef) <= 1 && std::abs(coord::rank(j) - er) <= 1) {
+                continue;
+            }
+            if (!b.is_attacked(j, enemy_side)) {
+                return true;
+            }
+        }
+    }
+
+    // 2. Locate all checkers of king_sq; double check with no king escape is mate.
+    int checker_count = 0;
+    int checker_sq = -1;
+    int checker_step = 0;
+    auto record_checker = [&](int sq, int step) noexcept -> bool {
+        ++checker_count;
+        checker_sq = sq;
+        checker_step = step;
+        return checker_count >= 2;
+    };
+
+    auto const enemy_pawn_offsets = enemy_side == side_to_move::white
+        ? std::array{coord::sw, coord::se}
+        : std::array{coord::nw, coord::ne};
+    for (auto o : enemy_pawn_offsets) {
+        int const sq = king_sq + o;
+        if (coord::valid(sq) && b.piece_at(sq) == piece::pawn && b.color_at(sq) == enemy_color) {
+            if (record_checker(sq, 0)) { return false; }
+        }
+    }
+    for (auto o : board::knight_offsets) {
+        int const sq = king_sq + o;
+        if (coord::valid(sq) && b.piece_at(sq) == piece::knight && b.color_at(sq) == enemy_color) {
+            if (record_checker(sq, 0)) { return false; }
+        }
+    }
+    for (auto o : board::bishop_offsets) {
+        for (int sq = king_sq + o; coord::valid(sq); sq += o) {
+            auto const p = b.piece_at(sq);
+            if (p == piece::none) { continue; }
+            if (b.color_at(sq) == enemy_color && (p == piece::bishop || p == piece::queen)) {
+                if (record_checker(sq, o)) { return false; }
+            }
+            break;
+        }
+    }
+    for (auto o : board::rook_offsets) {
+        for (int sq = king_sq + o; coord::valid(sq); sq += o) {
+            auto const p = b.piece_at(sq);
+            if (p == piece::none) { continue; }
+            if (b.color_at(sq) == enemy_color && (p == piece::rook || p == piece::queen)) {
+                if (record_checker(sq, o)) { return false; }
+            }
+            break;
+        }
+    }
+
+    if (checker_count == 0) {
+        return has_any_legal_move_full(mutable_board);
+    }
+
+    // 3. Single checker: en passant evasion, capturing the checker, or blocking a sliding ray.
+    if (b.enpassant() != square::none && b.piece_at(b.enpassant()) == piece::none
+        && b.has_legal_enpassant()) {
+        return true;
+    }
+    if (can_capture_checker(mutable_board, checker_sq, white, my_color, king_sq, enemy_side)) {
+        return true;
+    }
+    if (checker_step != 0) {
+        for (int sq = king_sq + checker_step; sq != checker_sq; sq += checker_step) {
+            if (can_block_check_square(mutable_board, sq, white, my_color, king_sq, enemy_side)) {
+                return true;
+            }
         }
     }
     return false;
@@ -791,10 +1037,10 @@ auto to_string(board& b, move m) -> std::string {
 
     move_maker mm{b, m};
     mm.make();
+    auto const undo = scope_exit{[&]() -> void { mm.undo(); }};
     if (b.is_king_in_check()) {
         result += has_any_legal_move(b) ? '+' : '#';
     }
-    mm.undo();
 
     return result;
 }
