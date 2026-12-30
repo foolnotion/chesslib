@@ -1,4 +1,5 @@
 #include <cctype>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -7,6 +8,7 @@
 #include "chesslib/board/board.hpp"
 #include "chesslib/board/encoding.hpp"
 #include "chesslib/board/move_generator.hpp"
+#include "chesslib/core/scope_exit.hpp"
 #include "chesslib/core/types.hpp"
 #include "chesslib/util/san.hpp"
 
@@ -124,6 +126,362 @@ auto find_san_move_targeted(board& b, piece p, int tgt_sq, u8 promo,
     return found ? tl::expected<move, error>{*found} : tl::unexpected{error::no_matching_move};
 }
 
+// RAII lightweight mutation/restoration for non-king, non-castling moves.
+// Does not touch board::state() or board::hash().
+struct lightweight_move_guard {
+    board& b;
+    square src;
+    square tgt;
+    piece moving_piece;
+    color mover_color;
+    bool is_promotion;
+    square capture_sq{square::none};
+    piece captured_piece{piece::none};
+    color captured_color{color::none};
+
+    lightweight_move_guard(board& board_ref, move m, piece p)
+        : b(board_ref)
+        , src(static_cast<square>(m.source_square))
+        , tgt(static_cast<square>(m.target_square))
+        , moving_piece(p)
+        , mover_color(board_ref.color_at(src))
+        , is_promotion(m.promotion != 0)
+    {
+        if (m.enpassant) {
+            auto const offset = b.side() == side_to_move::white ? coord::so : coord::no;
+            capture_sq = static_cast<square>(me::enum_integer(b.enpassant()) + offset);
+        } else if (m.capture) {
+            capture_sq = tgt;
+        }
+
+        if (capture_sq != square::none) {
+            captured_piece = b.piece_at(capture_sq);
+            captured_color = b.color_at(capture_sq);
+            b.remove(capture_sq);
+        }
+
+        b.move_piece(src, tgt);
+        if (is_promotion) {
+            b.place(tgt, static_cast<piece>(m.promotion), mover_color);
+        }
+    }
+
+    ~lightweight_move_guard() {
+        if (is_promotion) {
+            b.remove(tgt);
+            b.place(src, moving_piece, mover_color);
+        } else {
+            b.move_piece(tgt, src);
+        }
+        if (capture_sq != square::none) {
+            b.place(capture_sq, captured_piece, captured_color);
+        }
+    }
+
+    lightweight_move_guard(lightweight_move_guard const&) = delete;
+    auto operator=(lightweight_move_guard const&) -> lightweight_move_guard& = delete;
+};
+
+struct parsed_canonical_san {
+    bool is_castle{false};
+    bool kingside{false};
+    piece moving_piece{piece::pawn};
+    int disambig_file{-1};
+    int disambig_rank{-1};
+    bool has_capture{false};
+    u8 tgt_sq{0};
+    u8 promo{0};
+    char suffix{'\0'};
+};
+
+constexpr auto parse_canonical_syntax(std::string_view san) noexcept
+    -> std::optional<parsed_canonical_san>
+{
+    if (san.empty()) {
+        return std::nullopt;
+    }
+
+    parsed_canonical_san out;
+    if (san.back() == '+' || san.back() == '#') {
+        out.suffix = san.back();
+        san.remove_suffix(1U);
+        if (san.empty()) {
+            return std::nullopt;
+        }
+    }
+
+    if (san == "O-O") {
+        out.is_castle = true;
+        out.kingside = true;
+        return out;
+    }
+    if (san == "O-O-O") {
+        out.is_castle = true;
+        out.kingside = false;
+        return out;
+    }
+
+    char const front = san.front();
+    if (front == 'K') {
+        san.remove_prefix(1U);
+        if (!san.empty() && san.front() == 'x') {
+            out.has_capture = true;
+            san.remove_prefix(1U);
+        }
+        if (san.size() != 2U || !is_file_letter(san[0]) || !is_rank_digit(san[1])) {
+            return std::nullopt;
+        }
+        out.moving_piece = piece::king;
+        out.tgt_sq = static_cast<u8>(coord::square_index(san[1] - '1', san[0] - 'a'));
+        return out;
+    }
+
+    if (front == 'N' || front == 'B' || front == 'R' || front == 'Q') {
+        out.moving_piece = char_to_piece(front);
+        san.remove_prefix(1U);
+        if (san.size() < 2U) {
+            return std::nullopt;
+        }
+        char const dst_file = san[san.size() - 2U];
+        char const dst_rank = san[san.size() - 1U];
+        if (!is_file_letter(dst_file) || !is_rank_digit(dst_rank)) {
+            return std::nullopt;
+        }
+        out.tgt_sq = static_cast<u8>(coord::square_index(dst_rank - '1', dst_file - 'a'));
+        san.remove_suffix(2U);
+
+        if (!san.empty() && san.back() == 'x') {
+            out.has_capture = true;
+            san.remove_suffix(1U);
+        }
+
+        if (san.empty()) {
+            return out;
+        }
+        if (san.size() == 1U) {
+            if (is_file_letter(san[0])) {
+                out.disambig_file = san[0] - 'a';
+                return out;
+            }
+            if (is_rank_digit(san[0])) {
+                out.disambig_rank = san[0] - '1';
+                return out;
+            }
+            return std::nullopt;
+        }
+        if (san.size() == 2U && is_file_letter(san[0]) && is_rank_digit(san[1])) {
+            out.disambig_file = san[0] - 'a';
+            out.disambig_rank = san[1] - '1';
+            return out;
+        }
+        return std::nullopt;
+    }
+
+    if (san.size() >= 2U && is_file_letter(san[0]) && san[1] == 'x') {
+        out.has_capture = true;
+        out.disambig_file = san[0] - 'a';
+        san.remove_prefix(2U);
+    }
+
+    if (san.size() < 2U || !is_file_letter(san[0]) || !is_rank_digit(san[1])) {
+        return std::nullopt;
+    }
+    int const dst_file = san[0] - 'a';
+    int const dst_rank = san[1] - '1';
+    if (out.has_capture) {
+        int const file_diff = out.disambig_file - dst_file;
+        if (file_diff != 1 && file_diff != -1) {
+            return std::nullopt;
+        }
+    }
+    out.moving_piece = piece::pawn;
+    out.tgt_sq = static_cast<u8>(coord::square_index(dst_rank, dst_file));
+    san.remove_prefix(2U);
+
+    if (dst_rank == 0 || dst_rank == 7) {
+        if (san.size() != 2U || san[0] != '=' || !is_promo_letter(san[1])) {
+            return std::nullopt;
+        }
+        out.promo = static_cast<u8>(char_to_piece(san[1]));
+        return out;
+    }
+    if (!san.empty()) {
+        return std::nullopt;
+    }
+    return out;
+}
+
+auto matches_minimal_disambiguation(board& b, move m, piece p, int disambig_file, int disambig_rank)
+    -> bool
+{
+    auto const info = disambiguation_flags(b, m, p);
+    if (!info.any_ambig) {
+        return disambig_file < 0 && disambig_rank < 0;
+    }
+    if (!info.same_file) {
+        return disambig_file >= 0 && disambig_rank < 0;
+    }
+    if (!info.same_rank) {
+        return disambig_file < 0 && disambig_rank >= 0;
+    }
+    return disambig_file >= 0 && disambig_rank >= 0;
+}
+
+auto verify_suffix_after_make(board& b, char expected_suffix) -> bool
+{
+    if (!b.is_king_in_check()) {
+        return expected_suffix == '\0';
+    }
+    if (expected_suffix == '\0') {
+        return false;
+    }
+    bool const has_reply = has_any_legal_move(b);
+    return expected_suffix == (has_reply ? '+' : '#');
+}
+
+auto verify_canonical_move_suffix(board& b, move m, char expected_suffix, bool already_gives_check)
+    -> bool
+{
+    if (!already_gives_check) {
+        return expected_suffix == '\0';
+    }
+    if (expected_suffix == '\0') {
+        return false;
+    }
+    move_maker mm{b, m};
+    mm.make();
+    auto const undo = scope_exit{[&]() -> void { mm.undo(); }};
+    bool const has_reply = has_any_legal_move(b);
+    return expected_suffix == (has_reply ? '+' : '#');
+}
+
+auto from_canonical_parsed(board& b, parsed_canonical_san const& parsed)
+    -> tl::expected<move, canonical_failure>
+{
+    if (parsed.is_castle) {
+        auto resolved = detail::parse_castle_move(b, parsed.kingside);
+        if (!resolved) {
+            return tl::unexpected{canonical_failure{canonical_error::no_matching_move, std::nullopt}};
+        }
+        move_maker mm{b, *resolved};
+        mm.make();
+        auto const undo = scope_exit{[&]() -> void { mm.undo(); }};
+        if (!verify_suffix_after_make(b, parsed.suffix)) {
+            return tl::unexpected{canonical_failure{canonical_error::noncanonical, *resolved}};
+        }
+        return *resolved;
+    }
+
+    auto const candidates = detail::enumerate_candidates(
+        b, parsed.moving_piece, parsed.tgt_sq, parsed.promo,
+        parsed.disambig_file, parsed.disambig_rank);
+
+    if (candidates.size() == 0) {
+        return tl::unexpected{canonical_failure{canonical_error::no_matching_move, std::nullopt}};
+    }
+
+    if (parsed.moving_piece == piece::king && candidates.size() == 1) {
+        move const m = candidates[0];
+        auto const mover_side = b.side();
+        move_maker mm{b, m};
+        mm.make();
+        auto const undo = scope_exit{[&]() -> void { mm.undo(); }};
+        if (b.is_king_in_check(mover_side)) {
+            return tl::unexpected{canonical_failure{canonical_error::no_matching_move, std::nullopt}};
+        }
+        if (static_cast<bool>(m.capture != 0) != parsed.has_capture) {
+            return tl::unexpected{canonical_failure{canonical_error::noncanonical, m}};
+        }
+        if (!verify_suffix_after_make(b, parsed.suffix)) {
+            return tl::unexpected{canonical_failure{canonical_error::noncanonical, m}};
+        }
+        return m;
+    }
+
+    bool const needs_disambig_check =
+        parsed.moving_piece != piece::pawn &&
+        parsed.moving_piece != piece::king &&
+        (parsed.disambig_file >= 0 || parsed.disambig_rank >= 0);
+
+    if (candidates.size() == 1 && !needs_disambig_check && parsed.moving_piece != piece::king) {
+        move const m = candidates[0];
+        bool const capture_ok = (static_cast<bool>(m.capture != 0) == parsed.has_capture);
+        auto const saved_side = b.side();
+        bool legal = false;
+        bool gives_check = false;
+        {
+            lightweight_move_guard const guard{b, m, parsed.moving_piece};
+            legal = !b.is_king_in_check(saved_side);
+            if (legal && capture_ok) {
+                auto const enemy_king = saved_side == side_to_move::white
+                    ? b.state().black_king
+                    : b.state().white_king;
+                gives_check = b.is_attacked(enemy_king, saved_side);
+            }
+        }
+        if (!legal) {
+            return tl::unexpected{canonical_failure{canonical_error::no_matching_move, std::nullopt}};
+        }
+        if (!capture_ok) {
+            return tl::unexpected{canonical_failure{canonical_error::noncanonical, m}};
+        }
+        if (!verify_canonical_move_suffix(b, m, parsed.suffix, gives_check)) {
+            return tl::unexpected{canonical_failure{canonical_error::noncanonical, m}};
+        }
+        return m;
+    }
+
+    move const* found = nullptr;
+    for (int i = 0; i < candidates.size(); ++i) {
+        if (!detail::is_move_legal(b, candidates[i], parsed.moving_piece)) {
+            continue;
+        }
+        if (found != nullptr) {
+            return tl::unexpected{canonical_failure{canonical_error::ambiguous, std::nullopt}};
+        }
+        found = &candidates[i];
+    }
+
+    if (found == nullptr) {
+        return tl::unexpected{canonical_failure{canonical_error::no_matching_move, std::nullopt}};
+    }
+
+    move const m = *found;
+    if (static_cast<bool>(m.capture != 0) != parsed.has_capture) {
+        return tl::unexpected{canonical_failure{canonical_error::noncanonical, m}};
+    }
+
+    if (needs_disambig_check &&
+        !matches_minimal_disambiguation(b, m, parsed.moving_piece, parsed.disambig_file, parsed.disambig_rank)) {
+        return tl::unexpected{canonical_failure{canonical_error::noncanonical, m}};
+    }
+
+    if (parsed.moving_piece == piece::king) {
+        move_maker mm{b, m};
+        mm.make();
+        auto const undo = scope_exit{[&]() -> void { mm.undo(); }};
+        if (!verify_suffix_after_make(b, parsed.suffix)) {
+            return tl::unexpected{canonical_failure{canonical_error::noncanonical, m}};
+        }
+        return m;
+    }
+
+    auto const saved_side = b.side();
+    bool gives_check = false;
+    {
+        lightweight_move_guard const guard{b, m, parsed.moving_piece};
+        auto const enemy_king = saved_side == side_to_move::white
+            ? b.state().black_king
+            : b.state().white_king;
+        gives_check = b.is_attacked(enemy_king, saved_side);
+    }
+    if (!verify_canonical_move_suffix(b, m, parsed.suffix, gives_check)) {
+        return tl::unexpected{canonical_failure{canonical_error::noncanonical, m}};
+    }
+
+    return m;
+}
+
 } // namespace
 
 // ---- detail implementations (exposed for san_replay) ----
@@ -136,52 +494,9 @@ auto is_move_legal(board& b, move current, piece p) -> bool {
         return !mm.check();
     }
 
-    auto const saved_hash = b.hash();
-    auto const saved_state = b.state();
-    auto const src = static_cast<square>(current.source_square);
-    auto const tgt = static_cast<square>(current.target_square);
-    auto const mover_color = b.color_at(src);
-
-    auto capture_sq = square::none;
-    auto captured_piece = piece::none;
-    auto captured_color = color::none;
-
-    if (current.enpassant) {
-        auto const offset = saved_state.side == side_to_move::white
-            ? coord::so
-            : coord::no;
-        capture_sq = static_cast<square>(
-            me::enum_integer(saved_state.enpassant) + offset);
-    } else if (current.capture) {
-        capture_sq = tgt;
-    }
-
-    if (capture_sq != square::none) {
-        captured_piece = b.piece_at(capture_sq);
-        captured_color = b.color_at(capture_sq);
-        b.remove(capture_sq);
-    }
-
-    b.move_piece(src, tgt);
-    if (current.promotion) {
-        b.place(tgt, static_cast<piece>(current.promotion), mover_color);
-    }
-
-    auto const legal = !b.is_king_in_check(saved_state.side);
-
-    if (current.promotion) {
-        b.remove(tgt);
-        b.place(src, p, mover_color);
-    } else {
-        b.move_piece(tgt, src);
-    }
-
-    if (capture_sq != square::none) {
-        b.place(capture_sq, captured_piece, captured_color);
-    }
-
-    b.set_hash(saved_hash);
-    return legal;
+    auto const saved_side = b.side();
+    lightweight_move_guard const guard{b, current, p};
+    return !b.is_king_in_check(saved_side);
 }
 
 auto enumerate_candidates(board& b, piece p, int tgt_sq, u8 promo,
@@ -568,6 +883,27 @@ auto to_string(board const& b, move m) -> std::string {
 auto from_string(board const& b, std::string_view s) -> tl::expected<move, error> {
     board tmp = b;
     return from_string(tmp, s);
+}
+
+auto from_canonical_string(board& b, std::string_view s)
+    -> tl::expected<move, canonical_failure>
+{
+    auto const parsed = parse_canonical_syntax(s);
+    if (!parsed) {
+        return tl::unexpected{canonical_failure{canonical_error::invalid_syntax, std::nullopt}};
+    }
+    return from_canonical_parsed(b, *parsed);
+}
+
+auto from_canonical_string(board const& b, std::string_view s)
+    -> tl::expected<move, canonical_failure>
+{
+    auto const parsed = parse_canonical_syntax(s);
+    if (!parsed) {
+        return tl::unexpected{canonical_failure{canonical_error::invalid_syntax, std::nullopt}};
+    }
+    board tmp = b;
+    return from_canonical_parsed(tmp, *parsed);
 }
 
 } // namespace chesslib::san

@@ -1,6 +1,7 @@
 #ifndef CHESSLIB_UTIL_SAN_HPP
 #define CHESSLIB_UTIL_SAN_HPP
 
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -23,6 +24,22 @@ enum class error : u8
     ambiguous,  // more than one legal move matches (malformed SAN)
 };
 
+enum class canonical_error : u8
+{
+    invalid_syntax,  // string does not match canonical SAN grammar
+    no_matching_move,  // syntactically valid canonical SAN, no legal move matches
+    ambiguous,  // syntactically valid canonical SAN, more than one legal move matches
+    noncanonical,  // resolves to a unique legal move, but spelling/markers are not canonical
+};
+
+struct canonical_failure
+{
+    canonical_error code {canonical_error::invalid_syntax};
+    // Populated iff code == canonical_error::noncanonical so callers can format
+    // the expected canonical spelling lazily via to_string(b, *matched).
+    std::optional<move> matched {};
+};
+
 // Format a move in SAN notation: "e4", "Nf3", "O-O", "exd8=Q#", etc.
 // The mutable overload is the real implementation (make/undo required
 // internally). The const overload copies the board and delegates — use only in
@@ -37,6 +54,14 @@ CHESSLIB_EXPORT auto to_string(board const& b, move m) -> std::string;
 CHESSLIB_EXPORT auto from_string(board& b, std::string_view s) -> tl::expected<move, error>;
 CHESSLIB_EXPORT auto from_string(board const& b, std::string_view s)
     -> tl::expected<move, error>;
+
+// Parse and verify an exact canonical SAN string without constructing a
+// canonical SAN string on success. Leaves board b and its hash unchanged on
+// return and on exception.
+CHESSLIB_EXPORT auto from_canonical_string(board& b, std::string_view s)
+    -> tl::expected<move, canonical_failure>;
+CHESSLIB_EXPORT auto from_canonical_string(board const& b, std::string_view s)
+    -> tl::expected<move, canonical_failure>;
 
 namespace detail
 {
