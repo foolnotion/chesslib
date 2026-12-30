@@ -1725,6 +1725,138 @@ TEST_CASE("san", "[library]")
     }
 }
 
+TEST_CASE("SAN canonical resolver", "[library][san][canonical]")
+{
+    SECTION("exact canonical acceptance across round-trips")
+    {
+        for (auto const* fen : {
+                 "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+                 "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+                 "6k1/8/8/8/8/Q7/8/Q1Q1K3 w - - 0 1",
+                 "4k3/8/8/2PpP3/8/8/8/4K3 w - d6 0 1",
+                 "8/8/8/k2pP2R/8/8/8/4K3 w - d6 0 1",
+                 "4k3/8/8/8/8/8/4K3/4R3 w - - 0 1",
+                 "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1",
+                 "4k3/P7/8/8/8/8/8/4K3 w - - 0 1",
+             })
+        {
+            board b {fen};
+            auto const saved = b;
+            auto const saved_hash = b.hash();
+            for (auto const& m : legal_moves(b)) {
+                auto const expected = san::to_string(b, m);
+                auto const r_mut = san::from_canonical_string(b, expected);
+                REQUIRE(r_mut.has_value());
+                REQUIRE(r_mut->source_square == m.source_square);
+                REQUIRE(r_mut->target_square == m.target_square);
+                REQUIRE(r_mut->promotion == m.promotion);
+                REQUIRE(b == saved);
+                REQUIRE(b.hash() == saved_hash);
+
+                board const& cb = b;
+                auto const r_const = san::from_canonical_string(cb, expected);
+                REQUIRE(r_const.has_value());
+                REQUIRE(r_const->source_square == m.source_square);
+                REQUIRE(r_const->target_square == m.target_square);
+                REQUIRE(r_const->promotion == m.promotion);
+            }
+        }
+    }
+
+    SECTION("error ordering and noncanonical matched payload")
+    {
+        board start;
+        auto const check_fail = [](board& b, std::string_view s, san::canonical_error code,
+                                   std::string_view expected_canonical = {}) {
+            auto const saved = b;
+            auto const saved_hash = b.hash();
+            auto const res = san::from_canonical_string(b, s);
+            REQUIRE_FALSE(res.has_value());
+            REQUIRE(res.error().code == code);
+            REQUIRE(b == saved);
+            REQUIRE(b.hash() == saved_hash);
+            if (code == san::canonical_error::noncanonical) {
+                REQUIRE(res.error().matched.has_value());
+                REQUIRE(san::to_string(b, *res.error().matched) == expected_canonical);
+            } else {
+                REQUIRE_FALSE(res.error().matched.has_value());
+            }
+        };
+
+        // invalid_syntax precedes legality/ambiguity
+        check_fail(start, "", san::canonical_error::invalid_syntax);
+        check_fail(start, "+", san::canonical_error::invalid_syntax);
+        check_fail(start, "e2e4", san::canonical_error::invalid_syntax);
+        check_fail(start, "e4=Q", san::canonical_error::invalid_syntax);
+        check_fail(start, "a8", san::canonical_error::invalid_syntax);
+        check_fail(start, "a8Q", san::canonical_error::invalid_syntax);
+        check_fail(start, "axc4", san::canonical_error::invalid_syntax);
+        check_fail(start, "O-O++", san::canonical_error::invalid_syntax);
+
+        // no_matching_move precedes noncanonical
+        check_fail(start, "e5", san::canonical_error::no_matching_move);
+        check_fail(start, "e5+", san::canonical_error::no_matching_move);
+        check_fail(start, "O-O+", san::canonical_error::no_matching_move);
+
+        // noncanonical on unique legal move
+        check_fail(start, "Nf3+", san::canonical_error::noncanonical, "Nf3");
+        check_fail(start, "Nxf3", san::canonical_error::noncanonical, "Nf3");
+        check_fail(start, "Ngf3", san::canonical_error::noncanonical, "Nf3");
+        check_fail(start, "N1f3", san::canonical_error::noncanonical, "Nf3");
+        check_fail(start, "Ng1f3", san::canonical_error::noncanonical, "Nf3");
+
+        // ambiguous precedes noncanonical (even with wrong x or +)
+        board queens {"6k1/8/8/8/8/Q7/8/Q1Q1K3 w - - 0 1"};
+        check_fail(queens, "Qb2", san::canonical_error::ambiguous);
+        check_fail(queens, "Qxb2", san::canonical_error::ambiguous);
+        check_fail(queens, "Qb2+", san::canonical_error::ambiguous);
+        check_fail(queens, "Qab2", san::canonical_error::ambiguous);
+        check_fail(queens, "Q1b2", san::canonical_error::ambiguous);
+        check_fail(queens, "Qa3b2", san::canonical_error::noncanonical, "Q3b2");
+        check_fail(queens, "Qc1b2", san::canonical_error::noncanonical, "Qcb2");
+        check_fail(queens, "Q3b2+", san::canonical_error::noncanonical, "Q3b2");
+        REQUIRE(san::from_canonical_string(queens, "Qa1b2").has_value());
+        REQUIRE(san::from_canonical_string(queens, "Q3b2").has_value());
+        REQUIRE(san::from_canonical_string(queens, "Qcb2").has_value());
+
+        // king discovered check and castling check suffix
+        board king_disc {"4k3/8/8/8/8/8/4K3/4R3 w - - 0 1"};
+        REQUIRE(san::from_canonical_string(king_disc, "Kd2+").has_value());
+        check_fail(king_disc, "Kd2", san::canonical_error::noncanonical, "Kd2+");
+        check_fail(king_disc, "Kd2#", san::canonical_error::noncanonical, "Kd2+");
+        check_fail(king_disc, "Ke3+", san::canonical_error::noncanonical, "Ke3");
+
+        board castle_check {"5k2/8/8/8/8/8/8/4K2R w K - 0 1"};
+        REQUIRE(san::from_canonical_string(castle_check, "O-O+").has_value());
+        check_fail(castle_check, "O-O", san::canonical_error::noncanonical, "O-O+");
+        check_fail(castle_check, "O-O#", san::canonical_error::noncanonical, "O-O+");
+    }
+
+    SECTION("board and hash restoration on reply-generation std::length_error")
+    {
+        // High-mobility position where Qg7+ gives check and reply generation overflows move_list.
+        board b {"qqqqqqNK/q4Q1P/q5qq/q6q/q6q/q6q/q6q/kqqqqqqq w - - 0 1"};
+        auto const saved = b;
+        auto const saved_hash = b.hash();
+
+        REQUIRE_THROWS_AS(san::from_canonical_string(b, "Qg7+"), std::length_error);
+        REQUIRE(b == saved);
+        REQUIRE(b.hash() == saved_hash);
+
+        REQUIRE_THROWS_AS(san::from_canonical_string(b, "Qg7#"), std::length_error);
+        REQUIRE(b == saved);
+        REQUIRE(b.hash() == saved_hash);
+
+        // Missing suffix on checking move is rejected before reply generation, leaving board/hash intact.
+        auto const missing_suffix = san::from_canonical_string(b, "Qg7");
+        REQUIRE_FALSE(missing_suffix.has_value());
+        REQUIRE(missing_suffix.error().code == san::canonical_error::noncanonical);
+        REQUIRE(missing_suffix.error().matched.has_value());
+        REQUIRE(b == saved);
+        REQUIRE(b.hash() == saved_hash);
+    }
+}
+
 TEST_CASE("move codec", "[library]")
 {
     using namespace codec;
