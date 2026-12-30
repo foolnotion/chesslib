@@ -49,7 +49,6 @@
             buildInputs = with pkgs; [
               # dev
               cxxopts
-              gdb
               gcc14
               hyperfine
 
@@ -73,8 +72,9 @@
             ++ pkgs.lib.optional (
               pkgs.lib.meta.availableOn stdenv.hostPlatform pkgs.valgrind && !pkgs.valgrind.meta.broken
             ) pkgs.valgrind
-            # Profilers that nixpkgs only provides on Linux.
+            # Linux-only debugging and profiling tools.
             ++ pkgs.lib.optionals stdenv.hostPlatform.isLinux [
+              gdb
               perf
               hotspot
             ];
